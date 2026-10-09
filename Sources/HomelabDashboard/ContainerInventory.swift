@@ -57,3 +57,25 @@ struct ContainerRow: Identifiable, Equatable {
 
     private static func sortKey(_ row: ContainerRow) -> String { ((row.isRunning ?? true) ? "0" : "1") + row.name }
 }
+
+/// Containers whose restart is noticeably disruptive. Matched by name fragment, so compose-prefixed names still match.
+/// Exporters are exempt: restarting `pihole-exporter` does not touch DNS.
+enum RestartWarning {
+    private static let database = "Database: anything using it may error until it is back."
+    private static let proxy = "Reverse proxy: sites behind it are unreachable until it is back."
+    private static let rules: [(fragment: String, message: String)] = [
+        ("tailscale", "Restarting this can cut the connection you use to manage this host."),
+        ("caddy", proxy), ("nginx-proxy", proxy), ("traefik", proxy),
+        ("portainer", "Container management UI: unavailable while it restarts."),
+        ("pihole", "DNS for the network may stop answering while it restarts."),
+        ("vaultwarden", "Password vault: clients cannot sync until it is back."),
+        ("postgres", database), ("mariadb", database), ("mysql", database), ("mongo", database),
+        ("redis", database), ("valkey", database)
+    ]
+
+    static func message(for container: String) -> String? {
+        let name = container.lowercased()
+        guard !name.contains("exporter") else { return nil }
+        return rules.first { name.contains($0.fragment) }?.message
+    }
+}

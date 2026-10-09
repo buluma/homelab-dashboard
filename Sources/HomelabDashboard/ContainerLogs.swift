@@ -10,6 +10,11 @@ final class ContainerLogSession {
     private(set) var state: State = .connecting
     @ObservationIgnored private let docker: DockerSSH
     @ObservationIgnored private var task: Task<Void, Never>?
+    // Lines wait here and reach `buffer` in batches, so a chatty container redraws the view about ten times a second
+    // instead of once per line.
+    @ObservationIgnored private var pending: [String] = []
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var flushCount = 0
 
     init(hostName: String, container: String, docker: DockerSSH) {
         self.hostName = hostName
@@ -22,6 +27,7 @@ final class ContainerLogSession {
     /// Starts, or resumes after a drop from the last timestamp seen.
     func start() {
         task?.cancel()
+        flush()
         state = .connecting
         let since = buffer.lastTimestamp
         // `docker logs --since` is inclusive, so the boundary line arrives again; drop one repeat of it.
@@ -36,19 +42,40 @@ final class ContainerLogSession {
                         if LogBuffer.clean(line) == repeated { continue }
                     }
                     state = .streaming
-                    buffer.append(line)
+                    enqueue(line)
                 }
-                if !Task.isCancelled { self?.state = .ended }
+                if !Task.isCancelled { self?.flush(); self?.state = .ended }
             } catch {
-                if !Task.isCancelled { self?.state = .failed(error.localizedDescription) }
+                if !Task.isCancelled { self?.flush(); self?.state = .failed(error.localizedDescription) }
             }
         }
     }
     func stop() {
         task?.cancel()
         task = nil
+        flush()
     }
-    func clear() { buffer.clear() }
+    func clear() {
+        pending.removeAll()
+        buffer.clear()
+    }
+
+    private func enqueue(_ line: String) {
+        pending.append(line)
+        guard flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            self?.flush()
+        }
+    }
+    private func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard !pending.isEmpty else { return }
+        buffer.append(contentsOf: pending)
+        pending.removeAll(keepingCapacity: true)
+        flushCount += 1
+    }
 
     /// For tests: waits for the current stream to finish.
     func waitUntilIdle() async throws {
@@ -65,7 +92,7 @@ struct ContainerLogView: View {
     @State private var filter = ""
 
     private var shown: [LogLine] {
-        filter.isEmpty ? session.buffer.lines : session.buffer.lines.filter { $0.text.localizedCaseInsensitiveContains(filter) }
+        filter.isEmpty ? session.buffer.lines : session.buffer.lines.filter { $0.text.range(of: filter, options: .caseInsensitive) != nil }
     }
     private var statusText: String {
         switch session.state {

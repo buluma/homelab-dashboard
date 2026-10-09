@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct SSHResult: Sendable, Equatable {
     let status: Int32
@@ -12,8 +13,8 @@ protocol SSHRunner: Sendable {
 }
 
 enum DockerError: LocalizedError, Equatable {
-    case invalidTarget, invalidContainer, invalidSince, notConfigured
-    case hostKey, unreachable, authentication, dockerMissing, permission
+    case invalidTarget, invalidContainer, invalidSince, notConfigured, timedOut
+    case hostKey, unreachable, unresolved, refused, authentication, dockerMissing, permission
     case remote(String)
 
     var errorDescription: String? {
@@ -22,8 +23,11 @@ enum DockerError: LocalizedError, Equatable {
         case .invalidContainer: "Container name contains characters Docker does not allow."
         case .invalidSince: "Log resume time is not a valid timestamp."
         case .notConfigured: "Set an SSH target for this host in Settings to use logs and restart."
+        case .timedOut: "The host did not answer in time. The command may still have run; check the container before retrying."
         case .hostKey: "SSH host key is not trusted yet. Run ssh to this host once in Terminal, check the fingerprint, then retry."
         case .unreachable: "Cannot reach this host over SSH. Check Tailscale and the SSH target."
+        case .unresolved: "SSH cannot resolve this host name. Check the SSH target in the host's settings."
+        case .refused: "The host refused the SSH connection. Check that sshd is running and the target is right."
         case .authentication: "SSH key was rejected. Check the user and that your key is authorized on this host."
         case .dockerMissing: "Docker is not available on this host for that SSH user."
         case .permission: "Permission denied talking to Docker. The SSH user needs access to the Docker socket."
@@ -89,13 +93,18 @@ struct DockerSSH: Sendable {
         let text = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = text.lowercased()
         if lowered.contains("host key verification failed") || lowered.contains("remote host identification has changed") { return .hostKey }
+        let summary = text.split(separator: "\n").last.map(String.init) ?? "Command exited with status \(result.status)."
         if result.status == 255 {
-            if lowered.contains("permission denied") { return .authentication }
-            return .unreachable
+            if lowered.contains("could not resolve hostname") { return .unresolved }
+            if lowered.contains("connection refused") { return .refused }
+            if lowered.contains("permission denied") || lowered.contains("too many authentication failures") { return .authentication }
+            let network = ["timed out", "no route to host", "network is unreachable", "host is down", "connection closed", "connection reset", "broken pipe"]
+            if text.isEmpty || network.contains(where: lowered.contains) { return .unreachable }
+            // ssh said something we do not recognise: show it rather than mislabel it.
+            return .remote(String(summary.prefix(300)))
         }
         if lowered.contains("permission denied") { return .permission }
         if result.status == 127 || lowered.contains("docker: command not found") { return .dockerMissing }
-        let summary = text.split(separator: "\n").last.map(String.init) ?? "Command exited with status \(result.status)."
         return .remote(String(summary.prefix(300)))
     }
 }
@@ -116,15 +125,22 @@ struct LogBuffer: Sendable {
 
     init(capacity: Int = 5000) { self.capacity = max(1, capacity) }
 
-    mutating func append(_ line: String) {
-        total += 1
-        lines.append(LogLine(number: total, text: Self.clean(line)))
+    mutating func append(_ line: String) { append(contentsOf: [line]) }
+
+    /// Appends a batch and trims once, so a burst costs one shift of the array instead of one per line.
+    mutating func append(contentsOf newLines: [String]) {
+        guard !newLines.isEmpty else { return }
+        for line in newLines {
+            total += 1
+            lines.append(LogLine(number: total, text: Self.clean(line)))
+        }
         if lines.count > capacity { lines.removeFirst(lines.count - capacity) }
     }
     mutating func clear() { lines.removeAll() }
 
     static func clean(_ line: String) -> String {
-        line.replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "")
+        guard line.contains("\u{1B}") else { return line }
+        return line.replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "")
     }
     static func timestamp(in line: String) -> String? {
         line.prefixMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/).map { String(line[$0.range]) }
@@ -132,48 +148,68 @@ struct LogBuffer: Sendable {
 }
 
 /// Runs the system ssh client. Output is read until EOF before the exit status is checked, so no line is lost.
+/// `timeout` bounds `run` only: `ConnectTimeout` covers connecting, not a docker that hangs after that.
+/// Log streams are meant to stay open, so they are never timed out.
 struct ProcessSSHRunner: SSHRunner {
-    private static let ssh = URL(fileURLWithPath: "/usr/bin/ssh")
+    var executable = URL(fileURLWithPath: "/usr/bin/ssh")
+    var timeout: TimeInterval = 60
 
     private final class Job: @unchecked Sendable {
         let process = Process()
         let out = Pipe()
         let err = Pipe()
-        init(arguments: [String]) {
-            process.executableURL = ProcessSSHRunner.ssh
+        let timedOut = Mutex(false)
+        // Buffered, so an exit that happens before anyone is waiting is still seen.
+        private let exit = AsyncStream<Void>.makeStream()
+        init(executable: URL, arguments: [String]) {
+            let exited = exit.continuation
+            process.terminationHandler = { _ in exited.yield(); exited.finish() }
+            process.executableURL = executable
             process.arguments = arguments
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = out
             process.standardError = err
         }
         func stop() { if process.isRunning { process.terminate() } }
+        // Process.waitUntilExit can sleep forever when the process exits between its check and its run loop wait.
+        func waitForExit() async { for await _ in exit.stream { break } }
     }
 
     func run(arguments: [String]) async throws -> SSHResult {
-        let job = Job(arguments: arguments)
-        return try await withTaskCancellationHandler {
+        let job = Job(executable: executable, arguments: arguments)
+        let timer = Task.detached { [timeout] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard !Task.isCancelled else { return }
+            job.timedOut.withLock { $0 = true }
+            job.stop()
+        }
+        defer { timer.cancel() }
+        let result = try await withTaskCancellationHandler {
             try await Task.detached {
                 try job.process.run()
                 let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
                 let stdout = (try? job.out.fileHandleForReading.readToEnd()) ?? Data()
                 let errData = await stderr.value
-                job.process.waitUntilExit()
+                await job.waitForExit()
                 return SSHResult(status: job.process.terminationStatus,
                                  stdout: String(decoding: stdout, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
             }.value
         } onCancel: { job.stop() }
+        // Only a process our timer signalled counts, so a command that finished just as the timer fired is not reported as hung.
+        if job.timedOut.withLock({ $0 }) && job.process.terminationReason == .uncaughtSignal { throw DockerError.timedOut }
+        return result
     }
 
     func stream(arguments: [String]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            let job = Job(arguments: arguments)
+            let job = Job(executable: executable, arguments: arguments)
             let task = Task.detached {
                 do {
                     try job.process.run()
                     let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
                     for try await line in job.out.fileHandleForReading.bytes.lines { continuation.yield(line) }
                     let errData = await stderr.value
-                    job.process.waitUntilExit()
+                    await job.waitForExit()
                     if Task.isCancelled { continuation.finish(); return }
                     let status = job.process.terminationStatus
                     if status == 0 { continuation.finish() } else {

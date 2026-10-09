@@ -8,6 +8,7 @@ private final class FakeRunner: SSHRunner, @unchecked Sendable {
     var result = SSHResult(status: 0, stdout: "", stderr: "")
     var lines: [String] = []
     var streamFailure: Error?
+    var holdOpen = false
 
     func run(arguments: [String]) async throws -> SSHResult {
         calls.withLock { $0.append(arguments) }
@@ -15,12 +16,19 @@ private final class FakeRunner: SSHRunner, @unchecked Sendable {
     }
     func stream(arguments: [String]) -> AsyncThrowingStream<String, Error> {
         calls.withLock { $0.append(arguments) }
-        let (lines, failure) = (lines, streamFailure)
+        let (lines, failure, hold) = (lines, streamFailure, holdOpen)
         return AsyncThrowingStream { continuation in
             for line in lines { continuation.yield(line) }
-            continuation.finish(throwing: failure)
+            if !hold { continuation.finish(throwing: failure) }
         }
     }
+}
+
+private final class OfflineProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }
 
 @Suite(.serialized)
@@ -344,5 +352,184 @@ struct DockerSSHTests {
         let after = try #require(try await docker.list().first { $0.name == container })
         print("after: \(after.state) · \(after.status)")
         #expect(after.state == "running")
+    }
+
+    // MARK: log batching
+
+    @Test func logBufferAppendsBatchesAndTrimsOnce() {
+        var buffer = LogBuffer(capacity: 3)
+        buffer.append(contentsOf: ["a", "\u{1B}[31mb\u{1B}[0m", "c", "d", "e"])
+        #expect(buffer.lines.map(\.text) == ["c", "d", "e"])
+        #expect(buffer.lines.map(\.number) == [3, 4, 5])
+        #expect(buffer.droppedCount == 2)
+        buffer.append(contentsOf: [])
+        #expect(buffer.lines.count == 3)
+    }
+
+    @MainActor @Test func logSessionFlushesManyLinesInFewUIUpdates() async throws {
+        let runner = FakeRunner()
+        runner.lines = (1...6000).map { "line \($0)" }
+        let session = ContainerLogSession(hostName: "Heimdal", container: "grafana", docker: DockerSSH(target: "heimdal", runner: runner))
+        session.start()
+        try await session.waitUntilIdle()
+        #expect(session.buffer.lines.count == 5000)
+        #expect(session.buffer.lines.last?.text == "line 6000")
+        #expect(session.buffer.droppedCount == 1000)
+        #expect(session.flushCount <= 5, "6000 lines caused \(session.flushCount) UI updates")
+    }
+
+    @MainActor @Test func aSingleLineOnAnOpenStreamStillAppearsPromptly() async throws {
+        let runner = FakeRunner()
+        runner.lines = ["only line"]
+        runner.holdOpen = true
+        let session = ContainerLogSession(hostName: "Heimdal", container: "grafana", docker: DockerSSH(target: "heimdal", runner: runner))
+        session.start()
+        defer { session.stop() }
+        for _ in 0..<40 where session.buffer.lines.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(session.buffer.lines.map(\.text) == ["only line"])
+        #expect(session.state == .streaming)
+    }
+
+    // MARK: restart warnings
+
+    @Test func disruptiveContainersGetAWarningAndOthersDoNot() {
+        for name in ["caddy", "nginx-proxy-manager", "portainer", "pihole", "vaultwarden", "tailscale", "immich_postgres",
+                     "redmine-dashboard-postgres-1", "ollama-webui-redis", "Traefik"] {
+            #expect(RestartWarning.message(for: name) != nil, "\(name) should warn")
+        }
+        for name in ["node-exporter", "pihole-exporter", "postgres-exporter", "grafana", "cadvisor", "n8n", "face-people-indexer-indexer-1"] {
+            #expect(RestartWarning.message(for: name) == nil, "\(name) should not warn")
+        }
+        #expect(RestartWarning.message(for: "tailscale")?.contains("manage this host") == true)
+    }
+
+    // MARK: ssh failure mapping
+
+    @Test func commonSSHFailuresAreNotAllReportedAsUnreachable() {
+        let cases: [(String, DockerError)] = [
+            ("ssh: Could not resolve hostname controll: nodename nor servname provided, or not known", .unresolved),
+            ("ssh: connect to host 10.0.0.5 port 22: Connection refused", .refused),
+            ("ssh: connect to host 10.0.0.5 port 22: Operation timed out", .unreachable),
+            ("ssh: connect to host 10.0.0.5 port 22: No route to host", .unreachable),
+            ("kex_exchange_identification: Connection closed by remote host", .unreachable),
+            ("Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures", .authentication),
+            ("pi@1.2.3.4: Permission denied (publickey).", .authentication),
+            ("", .unreachable)
+        ]
+        for (stderr, expected) in cases {
+            #expect(DockerSSH.error(for: SSHResult(status: 255, stdout: "", stderr: stderr)) == expected, "\(stderr)")
+        }
+        // An error ssh did not describe in a way we know is shown as-is rather than mislabelled.
+        let unknown = DockerSSH.error(for: SSHResult(status: 255, stdout: "", stderr: "mux_client_request_session: session request failed"))
+        #expect(unknown == .remote("mux_client_request_session: session request failed"))
+    }
+
+    // MARK: manual refresh
+
+    @MainActor @Test func refreshOnTheServicesPageAlsoRefreshesDockerState() async {
+        let runner = FakeRunner()
+        runner.result = SSHResult(status: 0, stdout: Self.psOutput, stderr: "")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let defaults = UserDefaults(suiteName: "refresh-services-\(UUID().uuidString)")!
+        let model = AppModel(defaults: defaults, startImmediately: false, session: URLSession(configuration: configuration),
+                             seedBuiltIns: false, runner: runner)
+        model.page = .overview
+        await model.refresh()
+        #expect(runner.calls.withLock { $0.isEmpty }, "other pages must not spend an SSH connection")
+        model.page = .services
+        await model.refresh()
+        #expect(runner.calls.withLock { $0.map(\.last) } == ["docker ps -a --format '{{json .}}'"])
+        #expect(model.selected.inventory.count == 3)
+    }
+
+    // MARK: ProcessSSHRunner against stub executables (no network)
+
+    private func withStub(_ body: String, _ run: (URL, URL) async throws -> Void) async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ssh-stub-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let stub = dir.appending(path: "ssh")
+        let pidFile = dir.appending(path: "pid")
+        let script = "#!/bin/sh\nPIDFILE='\(pidFile.path)'\n" + body + "\n"
+        try script.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        try await run(stub, pidFile)
+    }
+
+    private func isAlive(pidFile: URL) -> Bool {
+        guard let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return kill(pid, 0) == 0
+    }
+
+    private func waitUntilDead(pidFile: URL) async -> Bool {
+        for _ in 0..<40 {
+            if !isAlive(pidFile: pidFile) { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    @Test func runnerReturnsStatusOutputAndPassesArgumentsUntouched() async throws {
+        try await withStub(#"echo "args:$*"; echo oops >&2; exit 3"#) { stub, _ in
+            let result = try await ProcessSSHRunner(executable: stub).run(arguments: ["-o", "BatchMode=yes", "--", "pi@host", "docker restart x"])
+            #expect(result.status == 3)
+            #expect(result.stdout == "args:-o BatchMode=yes -- pi@host docker restart x\n")
+            #expect(result.stderr == "oops\n")
+        }
+    }
+
+    @Test func runnerTimesOutAHungCommandAndKillsIt() async throws {
+        try await withStub(#"echo $$ > "$PIDFILE"; exec sleep 30"#) { stub, pidFile in
+            let started = Date()
+            await #expect(throws: DockerError.timedOut) {
+                try await ProcessSSHRunner(executable: stub, timeout: 0.5).run(arguments: [])
+            }
+            #expect(Date().timeIntervalSince(started) < 10)
+            #expect(await waitUntilDead(pidFile: pidFile), "ssh was left running after the timeout")
+        }
+    }
+
+    @Test func runnerDoesNotTimeOutACommandThatFinishesInTime() async throws {
+        try await withStub("exit 0") { stub, _ in
+            let result = try await ProcessSSHRunner(executable: stub, timeout: 5).run(arguments: [])
+            #expect(result.status == 0)
+        }
+    }
+
+    @Test func runnerStopsAWaitingCommandWhenItsTaskIsCancelled() async throws {
+        try await withStub(#"echo $$ > "$PIDFILE"; exec sleep 30"#) { stub, pidFile in
+            let task = Task { try await ProcessSSHRunner(executable: stub, timeout: 30).run(arguments: []) }
+            for _ in 0..<40 where !isAlive(pidFile: pidFile) { try await Task.sleep(for: .milliseconds(50)) }
+            task.cancel()
+            _ = try? await task.value
+            #expect(await waitUntilDead(pidFile: pidFile))
+        }
+    }
+
+    @Test func streamYieldsEveryLineIncludingAnUnterminatedLastOne() async throws {
+        try await withStub(#"printf 'one\ntwo\nthree'"#) { stub, _ in
+            var lines: [String] = []
+            for try await line in ProcessSSHRunner(executable: stub).stream(arguments: []) { lines.append(line) }
+            #expect(lines == ["one", "two", "three"])
+        }
+    }
+
+    @Test func streamFailureIsMappedFromStderr() async throws {
+        try await withStub(#"echo 'Host key verification failed.' >&2; exit 255"#) { stub, _ in
+            await #expect(throws: DockerError.hostKey) {
+                for try await _ in ProcessSSHRunner(executable: stub).stream(arguments: []) {}
+            }
+        }
+    }
+
+    @Test func streamKillsTheProcessWhenTheConsumerStopsEarly() async throws {
+        try await withStub(#"echo $$ > "$PIDFILE"; echo first; exec sleep 30"#) { stub, pidFile in
+            for try await line in ProcessSSHRunner(executable: stub).stream(arguments: []) {
+                #expect(line == "first")
+                break
+            }
+            #expect(await waitUntilDead(pidFile: pidFile), "ssh was left running after the log view closed")
+        }
     }
 }

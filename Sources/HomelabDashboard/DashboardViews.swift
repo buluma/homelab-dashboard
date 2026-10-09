@@ -245,6 +245,12 @@ struct ServicesView: View {
         if let state = row.state { return state.capitalized }
         return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true ? "Observed" : "Stale"
     }
+    private func restartMessage(for name: String) -> String {
+        let stopped = model.inventory.first { $0.name == name }.map { $0.state != "running" } == true
+        let base = stopped ? "This container is not running; restarting starts it."
+                           : "The container stops and starts again. Anything using it may drop connections."
+        return [RestartWarning.message(for: name), base].compactMap { $0 }.joined(separator: " ")
+    }
     private func stateIsNormal(_ row: ContainerRow) -> Bool {
         if let running = row.isRunning { return running }
         return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true
@@ -372,10 +378,8 @@ struct ServicesView: View {
                             presenting: pendingRestart) { name in
             Button("Restart \(name)", role: .destructive) { Task { await model.restartContainer(name) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text(model.inventory.first { $0.name == pendingRestart }.map { $0.state != "running" } == true
-                 ? "This container is not running; restarting starts it."
-                 : "The container stops and starts again. Anything using it may drop connections.")
+        } message: { name in
+            Text(restartMessage(for: name))
         }
         .sheet(item: $logTarget) { target in
             if let docker = model.docker {

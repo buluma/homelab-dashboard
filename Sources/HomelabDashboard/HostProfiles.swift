@@ -126,6 +126,7 @@ final class AppModel {
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let runner: any SSHRunner
     @ObservationIgnored private let autoStart: Bool
 
     var selected: HostMonitor { monitors.first { $0.profile.id == selectedID } ?? monitors[0] }
@@ -168,8 +169,9 @@ final class AppModel {
     }
     var colorScheme: ColorScheme? { monitors[0].colorScheme }
 
-    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true) {
-        self.defaults = defaults; self.session = session; autoStart = startImmediately
+    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true,
+         runner: any SSHRunner = ProcessSSHRunner()) {
+        self.defaults = defaults; self.session = session; self.runner = runner; autoStart = startImmediately
         notifications = AlertNotifications(defaults: defaults)
         let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
         var seen: Set<UUID> = []
@@ -205,7 +207,7 @@ final class AppModel {
             }
             defaults.set(1, forKey: "sshTargetsVersion")
         }
-        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
+        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner) }
         let initialID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
         destination = Destination(page: .fleet, hostID: initialID)
@@ -237,7 +239,7 @@ final class AppModel {
     func select(_ id: UUID) { navigate(to: page, hostID: id) }
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
-        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session)
+        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {
             monitors[index].stopPolling()
@@ -261,6 +263,12 @@ final class AppModel {
             await withTaskGroup(of: Void.self) { group in
                 for monitor in monitors { group.addTask { await monitor.refresh() } }
             }
+        } else if page == .services {
+            // The container list comes over SSH, so only this page pays for it.
+            let monitor = selected
+            async let metrics: Void = monitor.refresh()
+            async let containers: Void = monitor.refreshInventory()
+            _ = await (metrics, containers)
         } else { await selected.refresh() }
     }
     private func wireNotifications(_ monitor: HostMonitor) {
