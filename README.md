@@ -17,7 +17,7 @@ For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` i
 
 ## Hosts & connection
 
-Heimdal remains the initial selected host, using `http://100.110.136.4:9091`, node instance `node-exporter:9100`, and container instance `cadvisor:8080`. Existing single-host connection settings are migrated automatically into this profile. Controller and Pi-hole are also included, using their existing Prometheus servers:
+Heimdal remains the initial selected host, using `http://100.110.136.4:9091`, node instance `node-exporter:9100`, and container instance `cadvisor:8080`. Existing single-host connection settings are migrated automatically into this profile. Controller and Pi-hole both display their own Pi-hole statistics through their local exporters and are also included, using their existing Prometheus servers:
 
 | Host | Prometheus | Node exporter job | cAdvisor job / instance |
 | --- | --- | --- | --- |

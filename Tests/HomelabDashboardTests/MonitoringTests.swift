@@ -236,6 +236,29 @@ struct MonitoringTests {
         #expect(reloaded.selectedID == original.id)
     }
 
+    @MainActor @Test func controllerPiHoleMigrationPreservesCustomSettings() throws {
+        let suite = "ControllerPiHole-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var old = HostProfile.controller
+        old.piHoleJob = nil; old.piHoleInstance = nil
+        var custom = HostProfile.controller
+        custom.piHoleJob = "custom-dns"; custom.piHoleInstance = "custom:9617"
+        defaults.set(try JSONEncoder().encode([old, custom]), forKey: "hostProfiles")
+        defaults.set(1, forKey: "builtInHostsVersion")
+        defaults.set(1, forKey: "piHoleProfilesVersion")
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        #expect(model.monitors[0].profile.piHoleJob == "pihole")
+        #expect(model.monitors[0].profile.piHoleInstance == "pihole-exporter:9617")
+        #expect(model.monitors[1].profile.piHoleJob == "custom-dns")
+        #expect(model.monitors[1].profile.piHoleInstance == "custom:9617")
+        var disabled = model.monitors[0].profile
+        disabled.piHoleJob = nil; disabled.piHoleInstance = nil
+        try model.save(disabled)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        #expect(reloaded.monitors[0].profile.piHoleJob == nil)
+    }
+
     @Test func alertsUseStableIdentityAndSuppressBaselineNotifications() {
         var tracker = AlertTracker()
         let first = MonitorAlert(id: "disk", kind: .resource, message: "84% used")

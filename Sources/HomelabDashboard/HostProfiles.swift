@@ -36,7 +36,7 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
                 DashboardLink(title: "Portainer", address: "http://100.117.132.92:9000/"),
                 DashboardLink(title: "Pi-hole", address: "http://100.117.132.92:8082/admin/"),
                 DashboardLink(title: "Uptime Kuma", address: "http://100.117.132.92:3001/")
-             ])
+             ], piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617")
     }
     static var piHole: Self {
         Self(name: "Pi-hole", endpoint: "http://100.75.249.92:9091", nodeInstance: "node-exporter:9100",
@@ -167,11 +167,14 @@ final class AppModel {
             }
             defaults.set(1, forKey: "builtInHostsVersion")
         }
-        if seedBuiltIns && defaults.integer(forKey: "piHoleProfilesVersion") < 1 {
-            for index in profiles.indices where profiles[index].endpoint == HostProfile.piHole.endpoint && profiles[index].nodeJob == HostProfile.piHole.nodeJob && profiles[index].nodeInstance == HostProfile.piHole.nodeInstance && profiles[index].piHoleJob == nil {
-                profiles[index].piHoleJob = "pihole"; profiles[index].piHoleInstance = "pihole-exporter:9617"
+        if seedBuiltIns && defaults.integer(forKey: "piHoleProfilesVersion") < 2 {
+            for preset in [HostProfile.controller, .piHole] {
+                for index in profiles.indices where profiles[index].endpoint == preset.endpoint && profiles[index].nodeJob == preset.nodeJob && profiles[index].nodeInstance == preset.nodeInstance && profiles[index].piHoleJob == nil && profiles[index].piHoleInstance == nil {
+                    profiles[index].piHoleJob = preset.piHoleJob
+                    profiles[index].piHoleInstance = preset.piHoleInstance
+                }
             }
-            defaults.set(1, forKey: "piHoleProfilesVersion")
+            defaults.set(2, forKey: "piHoleProfilesVersion")
         }
         monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
         selectedID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))

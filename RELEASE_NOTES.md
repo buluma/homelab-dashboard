@@ -1,3 +1,5 @@
+Controller now includes its own Pi-hole statistics in Overview. Existing Controller profiles migrate automatically while preserving custom exporter settings.
+
 Fleet overview, Pi-hole statistics, stable alerts, and disk trends.
 
 - Fleet cards show CPU, memory, disk, monitoring health, and alerts for every host.
