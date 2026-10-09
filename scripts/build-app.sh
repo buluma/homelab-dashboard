@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+configuration="${1:-debug}"
+case "$configuration" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >&2; exit 1 ;; esac
+swift build -c "$configuration"
+binary_dir="$(swift build -c "$configuration" --show-bin-path)"
+app="dist/Heimdal.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$binary_dir/HeimdalDashboard" "$app/Contents/MacOS/HeimdalDashboard"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>HeimdalDashboard</string>
+<key>CFBundleIdentifier</key><string>space.opsio.heimdal-dashboard</string>
+<key>CFBundleName</key><string>Heimdal</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Read Heimdal monitoring metrics over your private network.</string>
+<key>NSAppTransportSecurity</key><dict>
+<key>NSAllowsLocalNetworking</key><true/>
+<key>NSExceptionDomains</key><dict>
+<key>100.110.136.4</key><dict>
+<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+</dict>
+<key>shadownet.tailb95e.ts.net</key><dict>
+<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+</dict>
+</dict>
+</dict>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+echo "Built: $app"

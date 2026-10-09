@@ -1,0 +1,389 @@
+import Charts
+import SwiftUI
+
+struct PageIntro: View {
+    var eyebrow: String
+    var title: String
+    var subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(eyebrow.uppercased()).font(.caption.weight(.semibold)).tracking(2).foregroundStyle(.secondary)
+            Text(title).font(.system(size: 30, weight: .semibold, design: .rounded))
+            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct Panel<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        content.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: .rect(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.06), lineWidth: 1))
+    }
+}
+
+struct ConnectionBanner: View {
+    var model: AppModel
+    var body: some View {
+        if model.error != nil || (model.lastUpdated != nil && model.isStale) {
+            HStack(alignment: .top) {
+                Image(systemName: "wifi.slash").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.error ?? "The last snapshot is stale.").font(.subheadline.weight(.medium))
+                    Text(model.lastUpdated == nil ? "Connect to your tailnet, then retry." : "Showing the last successful snapshot. These values are not live.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Retry") { Task { await model.refresh() } }.buttonStyle(.glass)
+                    .disabled(model.isRefreshing)
+            }
+            .padding(16).background(.orange.opacity(0.1), in: .rect(cornerRadius: 14))
+        }
+    }
+}
+
+struct OverviewView: View {
+    var model: AppModel
+    @State private var showQuickLinks = false
+    @Namespace private var glassNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                PageIntro(eyebrow: "Your homelab, at a glance", title: "Heimdal",
+                          subtitle: "Private monitoring over Tailscale · \(model.host)")
+                ConnectionBanner(model: model)
+                hero
+                if model.lastUpdated == nil && model.error == nil {
+                    HStack { ProgressView().controlSize(.small); Text("Fetching the first snapshot…").foregroundStyle(.secondary) }
+                }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+                    MetricCard(title: "CPU", symbol: "cpu", value: DisplayFormat.percent(model.metrics.cpu),
+                               detail: "5-minute average · \(model.nodeIsFresh ? "live" : "last known")", fraction: model.metrics.cpu, color: model.accent.color)
+                    MetricCard(title: "Memory", symbol: "memorychip", value: DisplayFormat.percent(model.metrics.memoryPercent),
+                               detail: "\(DisplayFormat.bytes(model.metrics.memoryUsed)) / \(DisplayFormat.bytes(model.metrics.memoryTotal))",
+                               fraction: model.metrics.memoryPercent, color: .purple)
+                    MetricCard(title: "Root disk", symbol: "internaldrive", value: DisplayFormat.percent(model.metrics.diskPercent),
+                               detail: "\(DisplayFormat.bytes(model.metrics.diskAvailable)) available · \(Int(model.diskThreshold))% alert",
+                               fraction: model.metrics.diskPercent, color: (model.metrics.diskPercent ?? 0) >= model.diskThreshold ? .orange : .teal)
+                    MetricCard(title: "Network", symbol: "network", value: "↓ \(DisplayFormat.bytes(model.metrics.receive))/s",
+                               detail: "↑ \(DisplayFormat.bytes(model.metrics.transmit))/s · physical + tailnet", fraction: nil, color: .teal)
+                }
+                HStack {
+                    Label("Uptime \(DisplayFormat.uptime(boot: model.metrics.bootTime, now: model.now))", systemImage: "clock")
+                    Spacer()
+                    updateStamp
+                }
+                .font(.caption).foregroundStyle(.secondary)
+
+                Panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("The last hour").font(.headline)
+                            Spacer()
+                            Label("CPU", systemImage: "circle.fill").foregroundStyle(model.accent.color)
+                            Label("Memory", systemImage: "circle.fill").foregroundStyle(.purple)
+                        }
+                        .font(.caption)
+                        if let message = model.historyError {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if model.history.isEmpty {
+                            ContentUnavailableView("No history yet", systemImage: "chart.xyaxis.line",
+                                                   description: Text("History appears when Prometheus has samples for this host."))
+                                .frame(height: 180)
+                        } else {
+                            Chart(model.history) { point in
+                                LineMark(x: .value("Time", point.date), y: .value("Usage", point.value),
+                                         series: .value("Metric", point.metric))
+                                    .foregroundStyle(point.metric == "cpu" ? model.accent.color : .purple)
+                            }
+                            .chartYScale(domain: 0...100)
+                            .chartYAxis { AxisMarks(values: [0, 50, 100]) }
+                            .chartXAxis { AxisMarks(values: .stride(by: .minute, count: 15)) }
+                            .frame(height: 180)
+                            .accessibilityLabel("CPU and memory usage over the last hour")
+                        }
+                    }
+                }
+                Panel {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Attention").font(.headline)
+                        if model.alerts.isEmpty {
+                            Label("No active alerts", systemImage: "checkmark.circle").foregroundStyle(.green)
+                        } else {
+                            ForEach(model.alerts, id: \.self) { alert in
+                                Label(alert, systemImage: "exclamationmark.circle").font(.subheadline)
+                                    .foregroundStyle(model.health == .waiting ? Color.secondary : Color.orange)
+                            }
+                        }
+                    }
+                }
+                Panel {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Text("Recent activity").font(.headline)
+                            Spacer()
+                            Text("This session").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if model.activity.isEmpty { Text("Connection and alert changes appear here.").foregroundStyle(.secondary) }
+                        ForEach(model.activity.prefix(6)) { event in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: event.warning ? "exclamationmark.circle" : "checkmark.circle")
+                                    .foregroundStyle(event.warning ? .orange : .green)
+                                Text(event.text).frame(maxWidth: .infinity, alignment: .leading)
+                                Text(event.date, style: .time).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+            }
+            .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+        }
+    }
+
+    private var hero: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(model.health.rawValue, systemImage: model.health.symbol)
+                        .font(.title2.weight(.semibold)).foregroundStyle(model.health.color)
+                    Text(model.statusDetail).font(.subheadline)
+                }
+                Spacer()
+                Image(systemName: "server.rack").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
+            }
+            GlassEffectContainer(spacing: 18) {
+                HStack(spacing: 12) {
+                    Button { Task { await model.refresh() } } label: {
+                        Label(model.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise").padding(6)
+                    }
+                    .buttonStyle(.glass).disabled(model.isRefreshing)
+                    .glassEffectID("refresh", in: glassNamespace)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { showQuickLinks.toggle() }
+                    } label: {
+                        Label("Dashboards", systemImage: showQuickLinks ? "minus" : "plus").padding(6)
+                    }
+                    .buttonStyle(.glass).glassEffectID("links", in: glassNamespace)
+                    if showQuickLinks, let grafana = ServiceLinks.url(host: model.host, port: 3000) {
+                        Link(destination: grafana) { Label("Grafana", systemImage: "chart.bar").padding(12) }
+                            .glassEffect(model.glass.interactive(), in: .capsule)
+                            .glassEffectID("grafana", in: glassNamespace)
+                            .glassEffectTransition(.matchedGeometry)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(24)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 22).fill(.background.secondary)
+                LinearGradient(colors: [model.accent.color.opacity(0.18), .teal.opacity(0.08), .clear],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .clipShape(.rect(cornerRadius: 22))
+        }
+    }
+    private var updateStamp: some View {
+        HStack(spacing: 4) {
+            if let date = model.lastUpdated {
+                Text(model.isStale ? "Last snapshot" : "Updated")
+                Text(date, style: .relative)
+                Text("ago")
+            } else { Text("Not connected") }
+        }
+    }
+}
+
+struct MetricCard: View {
+    var title: String
+    var symbol: String
+    var value: String
+    var detail: String
+    var fraction: Double?
+    var color: Color
+    var body: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(title, systemImage: symbol).font(.subheadline).foregroundStyle(.secondary)
+                Text(value).font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                if let fraction {
+                    ProgressView(value: min(100, max(0, fraction)), total: 100).tint(color)
+                } else { Color.clear.frame(height: 4) }
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+    }
+}
+
+struct ServicesView: View {
+    var model: AppModel
+    @State private var search = ""
+    private var filteredTargets: [MonitoredTarget] {
+        model.targets.filter { search.isEmpty || ServiceLinks.title(for: $0.job).localizedCaseInsensitiveContains(search) || $0.instance.localizedCaseInsensitiveContains(search) }
+    }
+    private var filteredContainers: [ContainerObservation] {
+        model.containers.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+    }
+    private var containerSourceLive: Bool {
+        !model.isStale && model.targets.contains { $0.job == "cadvisor" && $0.state(at: model.now) == .up }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                PageIntro(eyebrow: "Behind the scenes", title: "Services",
+                          subtitle: "Scrape health and container observations from Heimdal’s monitoring stack.")
+                ConnectionBanner(model: model)
+                Panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Open a dashboard").font(.headline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170))], alignment: .leading, spacing: 12) {
+                            ForEach(ServiceLinks.destinations, id: \.0) { destination in
+                                if let url = ServiceLinks.url(host: model.host, port: destination.1, path: destination.2) {
+                                    Link(destination: url) {
+                                        Label(destination.0, systemImage: "arrow.up.right")
+                                            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                                    }.buttonStyle(.glass)
+                                }
+                            }
+                        }
+                        Text("Quick links use Heimdal’s existing ports. A link is not a health check.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("Prometheus targets").font(.headline)
+                            Spacer()
+                            Text(model.isStale ? "Last known snapshot" : "\(model.upCount)/\(model.targets.count) up")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Up means the metrics scrape succeeded; it does not guarantee every application feature is working.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if filteredTargets.isEmpty {
+                            Text(search.isEmpty ? "No targets received yet." : "No matching targets.").foregroundStyle(.secondary)
+                        }
+                        ForEach(filteredTargets) { target in
+                            HStack(spacing: 14) {
+                                let state = model.isStale ? TargetState.unknown : target.state(at: model.now)
+                                Circle().fill(state == .up ? .green : state == .down ? .red : .gray).frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(ServiceLinks.title(for: target.job)).font(.subheadline.weight(.medium))
+                                    Text(target.instance).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                Spacer()
+                                Text("\(Int((target.lastScrapeDuration * 1000).rounded())) ms")
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                Text(state.rawValue).font(.caption.weight(.medium)).frame(width: 64, alignment: .trailing)
+                            }
+                            if target.id != filteredTargets.last?.id { Divider() }
+                        }
+                    }
+                }
+                Panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("Containers").font(.headline)
+                            Spacer()
+                            Text("\(model.observedCount) recently observed").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if filteredContainers.isEmpty {
+                            Text(search.isEmpty ? "No container observations available." : "No matching containers.").foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("NAME").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("CPU").frame(width: 70, alignment: .trailing)
+                            Text("MEMORY").frame(width: 95, alignment: .trailing)
+                            Text("STATE").frame(width: 80, alignment: .trailing)
+                        }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(filteredContainers) { container in
+                            HStack {
+                                Text(container.name).font(.subheadline).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(DisplayFormat.percent(container.cpu)).frame(width: 70, alignment: .trailing)
+                                Text(DisplayFormat.bytes(container.memory)).frame(width: 95, alignment: .trailing)
+                                Text(containerSourceLive && container.isRecent(at: model.now) ? "Observed" : "Stale")
+                                    .foregroundStyle(containerSourceLive && container.isRecent(at: model.now) ? Color.secondary : Color.orange)
+                                    .frame(width: 80, alignment: .trailing)
+                            }.font(.caption).monospacedDigit()
+                            if container.id != filteredContainers.last?.id { Divider() }
+                        }
+                    }
+                }
+            }
+            .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+        }
+        .searchable(text: $search, prompt: "Find a service or container")
+    }
+}
+
+struct PreferencesView: View {
+    @Bindable var model: AppModel
+    @State private var endpoint = ""
+    @State private var instance = ""
+    @State private var connectionMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            PageIntro(eyebrow: "Your connection", title: "Settings", subtitle: "Connect once. Keep an eye on things.")
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Monitoring").font(.headline)
+                TextField("Prometheus URL", text: $endpoint, prompt: Text("http://100.110.136.4:9091"))
+                TextField("Node exporter instance", text: $instance)
+                HStack {
+                    Button("Save & Connect") {
+                        do {
+                            try model.configure(endpoint: endpoint, instance: instance)
+                            connectionMessage = nil
+                        } catch { connectionMessage = error.localizedDescription }
+                    }.buttonStyle(.glassProminent)
+                    Spacer()
+                    if model.isRefreshing { ProgressView().controlSize(.small) }
+                }
+                if let connectionMessage { Text(connectionMessage).font(.caption).foregroundStyle(.secondary) }
+                Label(model.health.rawValue, systemImage: model.health.symbol)
+                    .font(.caption).foregroundStyle(model.health.color)
+                Text("Uses read-only Prometheus queries over your tailnet. No agent or SSH credentials required.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .textFieldStyle(.roundedBorder)
+            Form {
+                Section("Updates & alerts") {
+                    Picker("Refresh every", selection: $model.interval) {
+                        ForEach([15.0, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
+                    }
+                    Slider(value: $model.diskThreshold, in: 50...99, step: 1) {
+                        Text("Disk alert at \(Int(model.diskThreshold))%")
+                    }
+                    Text("Alerts appear in the window and menu bar. Polling continues while the app is running, including when its main window is closed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Appearance") {
+                    Picker("Theme", selection: $model.appearance) {
+                        ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) }
+                    }
+                    Picker("Accent", selection: $model.accent) {
+                        ForEach(Accent.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("Clear glass for dashboard links", isOn: $model.clearGlass)
+                    Toggle("Show menu bar tray", isOn: $model.showTray)
+                }
+            }
+            .formStyle(.grouped).scrollDisabled(true).frame(height: 375)
+            Label("Native Liquid Glass · Swift 6 · Read-only monitoring", systemImage: "server.rack")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { endpoint = model.endpoint; instance = model.nodeInstance }
+    }
+}

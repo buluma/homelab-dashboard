@@ -1,0 +1,228 @@
+import Foundation
+
+enum MonitorError: LocalizedError {
+    case invalidEndpoint, http(Int), api(String), unexpectedResult, ambiguousHost
+    var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint: "Enter an HTTP or HTTPS URL with a host, without credentials or query parameters."
+        case .http(let code): "Prometheus returned HTTP \(code)."
+        case .api(let type): "Prometheus could not evaluate the query (\(type))."
+        case .unexpectedResult: "Prometheus returned an unexpected response."
+        case .ambiguousHost: "Multiple hosts matched the node instance. Select one instance in Settings."
+        }
+    }
+}
+
+struct Sample: Decodable, Sendable {
+    let timestamp: Double
+    let value: Double?
+
+    init(from decoder: any Decoder) throws {
+        var values = try decoder.unkeyedContainer()
+        timestamp = try values.decode(Double.self)
+        let raw = try values.decode(String.self)
+        value = Double(raw).flatMap { $0.isFinite ? $0 : nil }
+    }
+}
+
+struct Series: Decodable, Sendable {
+    let metric: [String: String]
+    let value: Sample?
+    let values: [Sample]?
+}
+
+struct QueryResult: Decodable, Sendable {
+    let resultType: String
+    let result: [Series]
+}
+
+struct Envelope<T: Decodable & Sendable>: Decodable, Sendable {
+    let status: String
+    let data: T?
+    let errorType: String?
+
+    func checked() throws -> T {
+        guard status == "success", let data else { throw MonitorError.api(errorType ?? "unknown") }
+        return data
+    }
+}
+
+struct TargetResponse: Decodable, Sendable {
+    let activeTargets: [MonitoredTarget]
+}
+
+struct MonitoredTarget: Decodable, Sendable, Identifiable {
+    let labels: [String: String]
+    let health: String
+    let lastScrape: String
+    let scrapeInterval: String
+    let lastScrapeDuration: Double
+
+    // Deliberately do not decode scrapeUrl or lastError: these can contain access tokens.
+    var id: String { job + "|" + instance }
+    var job: String { labels["job"] ?? "Unnamed target" }
+    var instance: String { labels["instance"] ?? "Unknown instance" }
+    var scrapeDate: Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: lastScrape) ?? ISO8601DateFormatter().date(from: lastScrape)
+    }
+    func state(at now: Date) -> TargetState {
+        guard let date = scrapeDate,
+              now.timeIntervalSince(date) < max(90, Self.intervalSeconds(scrapeInterval) * 3) else { return .unknown }
+        return health == "up" ? .up : health == "down" ? .down : .unknown
+    }
+    static func intervalSeconds(_ raw: String) -> Double {
+        let unit = raw.last
+        guard let number = Double(raw.dropLast()) else { return 30 }
+        return number * (unit == "m" ? 60 : unit == "h" ? 3600 : 1)
+    }
+}
+
+enum TargetState: String, Sendable {
+    case up = "Up", down = "Down", unknown = "Unknown"
+}
+
+struct ContainerObservation: Identifiable, Sendable {
+    let name: String
+    let lastSeen: Date
+    let cpu: Double?
+    let memory: Double?
+    var id: String { name }
+    func isRecent(at now: Date) -> Bool { now.timeIntervalSince(lastSeen) < 90 }
+}
+
+struct HostMetrics: Sendable {
+    var cpu: Double?
+    var memoryPercent: Double?
+    var memoryUsed: Double?
+    var memoryTotal: Double?
+    var diskPercent: Double?
+    var diskAvailable: Double?
+    var diskTotal: Double?
+    var receive: Double?
+    var transmit: Double?
+    var bootTime: Double?
+
+    static func decode(_ series: [Series]) throws -> Self {
+        var values: [String: Double] = [:]
+        for item in series {
+            guard let key = item.metric["dashboard_metric"], let value = item.value?.value else { continue }
+            guard values[key] == nil else { throw MonitorError.ambiguousHost }
+            values[key] = value
+        }
+        return Self(cpu: values["cpu"], memoryPercent: values["memory"],
+                    memoryUsed: values["memory_used"], memoryTotal: values["memory_total"],
+                    diskPercent: values["disk"], diskAvailable: values["disk_available"],
+                    diskTotal: values["disk_total"], receive: values["receive"],
+                    transmit: values["transmit"], bootTime: values["boot"])
+    }
+}
+
+struct HistoryPoint: Identifiable, Sendable {
+    let metric: String
+    let date: Date
+    let value: Double
+    var id: String { "\(metric)-\(date.timeIntervalSince1970)" }
+}
+
+enum MetricsQueries {
+    static func quote(_ value: String) -> String {
+        // JSON string escapes are also valid PromQL string escapes.
+        String(data: try! JSONEncoder().encode(value), encoding: .utf8)!
+    }
+    static func tagged(_ query: String, _ label: String) -> String {
+        "label_replace((\(query)), \"dashboard_metric\", \"\(label)\", \"\", \"\")"
+    }
+    static func expressions(instance: String) -> [(String, String)] {
+        let node = "job=\"node-exporter\",instance=\(quote(instance))"
+        let disk = "\(node),mountpoint=\"/\",fstype!~\"tmpfs|overlay\""
+        let network = "\(node),device!~\"lo|docker.*|veth.*|br-.*\""
+        return [
+            ("cpu", "100 * (1 - avg(rate(node_cpu_seconds_total{\(node),mode=\"idle\"}[5m])))"),
+            ("memory", "100 * (1 - node_memory_MemAvailable_bytes{\(node)} / node_memory_MemTotal_bytes{\(node)})"),
+            ("memory_used", "node_memory_MemTotal_bytes{\(node)} - node_memory_MemAvailable_bytes{\(node)}"),
+            ("memory_total", "node_memory_MemTotal_bytes{\(node)}"),
+            ("disk", "100 * (1 - node_filesystem_avail_bytes{\(disk)} / node_filesystem_size_bytes{\(disk)})"),
+            ("disk_available", "node_filesystem_avail_bytes{\(disk)}"),
+            ("disk_total", "node_filesystem_size_bytes{\(disk)}"),
+            ("receive", "sum(rate(node_network_receive_bytes_total{\(network)}[5m]))"),
+            ("transmit", "sum(rate(node_network_transmit_bytes_total{\(network)}[5m]))"),
+            ("boot", "node_boot_time_seconds{\(node)}")
+        ]
+    }
+    static func host(instance: String) -> String {
+        expressions(instance: instance).map { tagged($0.1, $0.0) }.joined(separator: " or ")
+    }
+    static func history(instance: String) -> String {
+        expressions(instance: instance).prefix(2).map { tagged($0.1, $0.0) }.joined(separator: " or ")
+    }
+    static let containers: String = [
+        tagged("max by (name) (container_last_seen{job=\"cadvisor\",name!=\"\"})", "seen"),
+        tagged("sum by (name) (rate(container_cpu_usage_seconds_total{job=\"cadvisor\",name!=\"\"}[5m])) * 100", "cpu"),
+        tagged("max by (name) (container_memory_working_set_bytes{job=\"cadvisor\",name!=\"\"})", "memory")
+    ].joined(separator: " or ")
+
+    static func decodeContainers(_ series: [Series]) -> [ContainerObservation] {
+        var grouped: [String: [String: Double]] = [:]
+        for item in series {
+            guard let name = item.metric["name"], let key = item.metric["dashboard_metric"],
+                  let value = item.value?.value else { continue }
+            grouped[name, default: [:]][key] = value
+        }
+        return grouped.compactMap { name, values in
+            guard let seen = values["seen"] else { return nil }
+            return ContainerObservation(name: name, lastSeen: Date(timeIntervalSince1970: seen),
+                                        cpu: values["cpu"], memory: values["memory"])
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+struct PrometheusClient: Sendable {
+    let baseURL: URL
+    var session: URLSession = .shared
+
+    static func endpoint(_ raw: String) throws -> URL {
+        guard let parts = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = parts.scheme, ["http", "https"].contains(scheme.lowercased()),
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, let url = parts.url else { throw MonitorError.invalidEndpoint }
+        return url
+    }
+
+    func request<T: Decodable & Sendable>(_ path: String, parameters: [String: String] = [:]) async throws -> T {
+        var parts = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        parts.queryItems = parameters.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: parts.url!)
+        request.timeoutInterval = 12
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MonitorError.unexpectedResult }
+        guard (200..<300).contains(response.statusCode) else { throw MonitorError.http(response.statusCode) }
+        return try JSONDecoder().decode(Envelope<T>.self, from: data).checked()
+    }
+
+    func query(_ expression: String) async throws -> [Series] {
+        let result: QueryResult = try await request("api/v1/query", parameters: ["query": expression, "timeout": "8s"])
+        guard result.resultType == "vector" else { throw MonitorError.unexpectedResult }
+        return result.result
+    }
+    func targets() async throws -> [MonitoredTarget] {
+        let result: TargetResponse = try await request("api/v1/targets")
+        return result.activeTargets.sorted { $0.id < $1.id }
+    }
+    func history(instance: String, now: Date) async throws -> [HistoryPoint] {
+        let result: QueryResult = try await request("api/v1/query_range", parameters: [
+            "query": MetricsQueries.history(instance: instance),
+            "start": String(now.addingTimeInterval(-3600).timeIntervalSince1970),
+            "end": String(now.timeIntervalSince1970), "step": "60s", "timeout": "8s"
+        ])
+        guard result.resultType == "matrix" else { throw MonitorError.unexpectedResult }
+        return result.result.flatMap { series in
+            (series.values ?? []).compactMap { sample -> HistoryPoint? in
+                guard let value = sample.value, let metric = series.metric["dashboard_metric"] else { return nil }
+                return HistoryPoint(metric: metric, date: Date(timeIntervalSince1970: sample.timestamp), value: value)
+            }
+        }.sorted { $0.date < $1.date }
+    }
+}
