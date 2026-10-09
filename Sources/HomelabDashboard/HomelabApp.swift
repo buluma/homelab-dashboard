@@ -91,11 +91,21 @@ struct ContentView: View {
             .navigationTitle(model.page.rawValue)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    Picker("Host", selection: $model.selectedID) {
-                        ForEach(model.monitors, id: \.profile.id) { monitor in
-                            Text(monitor.profile.name).tag(monitor.profile.id)
+                    Menu {
+                        Picker("Host", selection: $model.selectedID) {
+                            ForEach(model.monitors, id: \.profile.id) { monitor in
+                                Text(monitor.profile.name).tag(monitor.profile.id)
+                            }
                         }
-                    }.pickerStyle(.menu)
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label(model.selected.profile.name, systemImage: "server.rack")
+                            .labelStyle(.titleOnly)
+                    }
+                    .labelStyle(.titleOnly)
+                    .fixedSize()
+                    .accessibilityLabel("Host: \(model.selected.profile.name)")
+                    .help("Select a host")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button { Task { await model.refresh() } } label: {
