@@ -6,14 +6,18 @@ struct HomelabApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("Homelab Dashboard", id: "main") {
+        // A Window scene quits on close; a value-based group keeps the app alive
+        // and reuses the dashboard instead of creating duplicate windows.
+        WindowGroup("Homelab Dashboard", id: "main", for: String.self) { _ in
             ContentView(model: model)
                 .tint(model.accent.color)
                 .preferredColorScheme(model.colorScheme)
         }
+        defaultValue: { "main" }
         .defaultSize(width: 1120, height: 800)
         .windowResizability(.contentMinSize)
         .commands {
+            CommandGroup(replacing: .newItem) { }
             CommandGroup(after: .sidebar) {
                 Button("Back") { model.goBack() }
                     .keyboardShortcut("[", modifiers: .command).disabled(!model.canGoBack)
@@ -185,7 +189,7 @@ struct TrayView: View {
             }
             ForEach([Page.fleet, .overview, .services]) { page in
                 Button {
-                    model.page = page; openWindow(id: "main"); NSApp.activate()
+                    model.page = page; openWindow(id: "main", value: "main"); NSApp.activate()
                 } label: {
                     Label(page.rawValue, systemImage: page.symbol)
                         .frame(maxWidth: .infinity, alignment: .leading)

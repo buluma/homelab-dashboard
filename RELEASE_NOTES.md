@@ -1,9 +1,9 @@
-Back and forward navigation for pages and hosts.
+Keep the menu bar tray running when the dashboard closes.
 
-- Toolbar arrows and standard ⌘[ / ⌘] keyboard shortcuts restore both the page and selected host.
-- New navigation after going back clears forward history. Repeated selections and metric refreshes leave history unchanged.
-- History lasts for the app session. Deleted hosts are removed from history.
+- Closing the dashboard window leaves the app, tray, and monitoring running.
+- Fleet, Overview, and Services in the tray reopen the same dashboard window.
+- Quit from the app menu, ⌘Q, or Quit in the tray still exits the app.
 
-Requires macOS 26. Choose the arm64 ZIP for Apple silicon or x86_64 ZIP for Intel.
-Move Homelab Dashboard.app into Applications and replace the previous app. Preferences are preserved.
-These builds use ad-hoc signatures, with no Developer ID signing or notarization. Updates are manual.
+Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
+Replace the app in Applications and restart it to apply this update. Preferences are preserved.
+Ad-hoc signatures only; no Developer ID signing or notarization. Updates are manual.
