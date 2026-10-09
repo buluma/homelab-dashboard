@@ -19,7 +19,7 @@ struct HeimdalApp: App {
                 Button("Services") { model.page = .services }.keyboardShortcut("2")
                 Divider()
                 Button("Refresh") { Task { await model.refresh() } }.keyboardShortcut("r")
-                    .disabled(model.isRefreshing)
+                    .disabled(model.selected.isRefreshing)
             }
         }
         Settings {
@@ -33,7 +33,7 @@ struct HeimdalApp: App {
                 .tint(model.accent.color)
                 .preferredColorScheme(model.colorScheme)
         } label: {
-            Label("Heimdal · \(model.health.rawValue)", systemImage: model.health.symbol)
+            Label("Heimdal · \(model.fleetHealth.rawValue)", systemImage: model.fleetHealth.symbol)
         }
         .menuBarExtraStyle(.window)
     }
@@ -46,9 +46,21 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
             List(selection: $model.page) {
-                Section("Heimdal") {
+                Section("Navigate") {
                     ForEach([Page.overview, .services]) { page in
                         Label(page.rawValue, systemImage: page.symbol).tag(page)
+                    }
+                }
+                Section("Hosts") {
+                    ForEach(model.monitors, id: \.profile.id) { monitor in
+                        Button { model.select(monitor.profile.id) } label: {
+                            HStack {
+                                Circle().fill(monitor.health.color).frame(width: 7, height: 7)
+                                Text(monitor.profile.name)
+                                Spacer()
+                                if model.selectedID == monitor.profile.id { Image(systemName: "checkmark").font(.caption) }
+                            }
+                        }.buttonStyle(.plain)
                     }
                 }
                 Section {
@@ -58,17 +70,17 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(model.health.rawValue, systemImage: model.health.symbol)
-                        .foregroundStyle(model.health.color).font(.caption.weight(.medium))
-                    Text(model.host).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    Label(model.fleetHealth.rawValue, systemImage: model.fleetHealth.symbol)
+                        .foregroundStyle(model.fleetHealth.color).font(.caption.weight(.medium))
+                    Text(model.fleetSummary).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }
         } detail: {
             Group {
                 switch model.page {
-                case .overview: OverviewView(model: model)
-                case .services: ServicesView(model: model)
+                case .overview: OverviewView(model: model.selected).id(model.selectedID)
+                case .services: ServicesView(model: model.selected).id(model.selectedID)
                 case .settings:
                     ScrollView {
                         PreferencesView(model: model).padding(32)
@@ -78,11 +90,18 @@ struct ContentView: View {
             }
             .navigationTitle(model.page.rawValue)
             .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Picker("Host", selection: $model.selectedID) {
+                        ForEach(model.monitors, id: \.profile.id) { monitor in
+                            Text(monitor.profile.name).tag(monitor.profile.id)
+                        }
+                    }.pickerStyle(.menu)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { Task { await model.refresh() } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
-                    .disabled(model.isRefreshing).help("Refresh metrics (⌘R)")
+                    .disabled(model.selected.isRefreshing).help("Refresh metrics (⌘R)")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     SettingsLink { Label("Settings", systemImage: "gearshape") }
@@ -95,33 +114,47 @@ struct ContentView: View {
 
 struct TrayView: View {
     @Bindable var model: AppModel
+    private var monitor: HostMonitor { model.selected }
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Label("Heimdal", systemImage: "server.rack").font(.title3.weight(.semibold))
+                Label("Heimdal · \(model.monitors.count) hosts", systemImage: "server.rack").font(.title3.weight(.semibold))
                 Spacer()
-                Image(systemName: model.health.symbol).foregroundStyle(model.health.color)
+                Image(systemName: model.fleetHealth.symbol).foregroundStyle(model.fleetHealth.color)
             }
-            Text(model.health.rawValue).foregroundStyle(model.health.color)
-            Text(model.statusDetail).font(.caption).foregroundStyle(.secondary)
-            if model.lastUpdated != nil {
+            ForEach(model.monitors, id: \.profile.id) { host in
+                Button { model.select(host.profile.id) } label: {
+                    HStack {
+                        Image(systemName: host.health.symbol).foregroundStyle(host.health.color)
+                        Text(host.profile.name)
+                        Spacer()
+                        Text(host.health.rawValue).font(.caption).foregroundStyle(.secondary)
+                        if host.profile.id == model.selectedID { Image(systemName: "checkmark") }
+                    }
+                }.buttonStyle(.plain)
+            }
+            Divider()
+            Text(monitor.profile.name).font(.headline)
+            Text(monitor.health.rawValue).foregroundStyle(monitor.health.color)
+            Text(monitor.statusDetail).font(.caption).foregroundStyle(.secondary)
+            if monitor.lastUpdated != nil {
                 HStack {
-                    trayMetric("CPU", DisplayFormat.percent(model.metrics.cpu))
+                    trayMetric("CPU", DisplayFormat.percent(monitor.metrics.cpu))
                     Spacer()
-                    trayMetric("Memory", DisplayFormat.percent(model.metrics.memoryPercent))
+                    trayMetric("Memory", DisplayFormat.percent(monitor.metrics.memoryPercent))
                     Spacer()
-                    trayMetric("Disk", DisplayFormat.percent(model.metrics.diskPercent))
+                    trayMetric("Disk", DisplayFormat.percent(monitor.metrics.diskPercent))
                 }
-                Text(model.nodeIsFresh ? "Live host metrics" : "Last known host metrics")
+                Text(monitor.nodeIsFresh ? "Live host metrics" : "Last known host metrics")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            if model.health != .good {
-                ForEach(Array(model.alerts.prefix(3)), id: \.self) { alert in
+            if monitor.health != .good {
+                ForEach(Array(monitor.alerts.prefix(3)), id: \.self) { alert in
                     Label(alert, systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(model.health.color)
+                        .font(.caption).foregroundStyle(monitor.health.color)
                 }
             }
             ForEach([Page.overview, .services]) { page in
@@ -135,7 +168,7 @@ struct TrayView: View {
             }
             Divider()
             HStack {
-                Button("Refresh") { Task { await model.refresh() } }.disabled(model.isRefreshing)
+                Button("Refresh") { Task { await model.refresh() } }.disabled(monitor.isRefreshing)
                 Button("Settings…") { openSettings(); NSApp.activate() }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }

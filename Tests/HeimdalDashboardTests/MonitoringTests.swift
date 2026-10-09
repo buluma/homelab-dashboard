@@ -11,7 +11,7 @@ private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let path = request.url!.path
-        let result = Self.responses.withLock { $0[path] } ?? Response(status: 503, data: Data())
+        let result = Self.responses.withLock { $0[(request.url!.host ?? "") + path] ?? $0[path] } ?? Response(status: 503, data: Data())
         let response = HTTPURLResponse(url: request.url!, statusCode: result.status, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -95,7 +95,7 @@ struct MonitoringTests {
                   "/api/v1/targets": .init(status: 200, data: Data(targetJSON.utf8)),
                   "/api/v1/query_range": .init(status: 200, data: Data(#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#.utf8))]
         }
-        let model = AppModel(defaults: defaults, startImmediately: false, session: session)
+        let model = HostMonitor(profile: .heimdal, defaults: defaults, startImmediately: false, session: session)
         #expect(model.health == .waiting)
         await model.refresh()
         #expect(model.error == nil)
@@ -112,6 +112,104 @@ struct MonitoringTests {
         #expect(!model.nodeIsFresh)
         #expect(model.error?.contains("503") == true)
         #expect(model.activity.first?.warning == true)
+    }
+
+    @MainActor @Test func profilesMigratePersistAndPreventRemovingLastHost() throws {
+        let suite = "HeimdalProfiles-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("https://legacy.example", forKey: "prometheusEndpoint")
+        defaults.set("legacy:9100", forKey: "nodeInstance")
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        #expect(model.monitors.count == 1)
+        #expect(model.selected.endpoint == "https://legacy.example")
+        #expect(model.selected.nodeInstance == "legacy:9100")
+        let firstID = model.selectedID
+        let second = HostProfile(name: "Controller", endpoint: "https://metrics.example", nodeInstance: "controller:9100")
+        try model.save(second)
+        #expect(model.monitors.count == 2)
+        #expect(model.selectedID == second.id)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        #expect(reloaded.monitors.count == 2)
+        #expect(reloaded.selectedID == second.id)
+        try model.remove(second.id)
+        #expect(model.selectedID == firstID)
+        #expect(throws: ProfileError.self) { try model.remove(firstID) }
+        #expect(model.monitors.count == 1)
+        var invalid = second
+        invalid.name = " "
+        #expect(throws: ProfileError.self) { try model.save(invalid) }
+        #expect(model.monitors.count == 1)
+    }
+
+    @Test func queriesScopeBothExportersToTheirHost() {
+        let node = MetricsQueries.host(instance: "controller:9100", job: "node")
+        #expect(node.contains("job=\"node\",instance=\"controller:9100\""))
+        let containers = MetricsQueries.containers(instance: "controller:8080", job: "containers")
+        #expect(containers.contains("job=\"containers\",instance=\"controller:8080\""))
+        #expect(!containers.contains("cadvisor:8080"))
+    }
+
+    @MainActor @Test func hostSnapshotsStaySeparateAndTrayIncludesUnselectedFailures() async throws {
+        let suite = "HeimdalIsolation-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("http://first.test", forKey: "prometheusEndpoint")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        func query(_ cpu: Int) -> Data {
+            Data("""
+            {"status":"success","data":{"resultType":"vector","result":[
+              {"metric":{"dashboard_metric":"cpu"},"value":[123,"\(cpu)"]},
+              {"metric":{"dashboard_metric":"memory"},"value":[123,"30"]},
+              {"metric":{"dashboard_metric":"disk"},"value":[123,"20"]}
+            ]}}
+            """.utf8)
+        }
+        func targets(_ instance: String) -> Data {
+            Data("""
+            {"status":"success","data":{"activeTargets":[
+              {"labels":{"job":"node-exporter","instance":"\(instance)"},"health":"up","lastScrape":"\(timestamp)","scrapeInterval":"15s","lastScrapeDuration":0.01},
+              {"labels":{"job":"cadvisor","instance":"cadvisor:8080"},"health":"up","lastScrape":"\(timestamp)","scrapeInterval":"15s","lastScrapeDuration":0.02}
+            ]}}
+            """.utf8)
+        }
+        FixtureProtocol.responses.withLock {
+            $0 = ["first.test/api/v1/query": .init(status: 200, data: query(10)),
+                  "first.test/api/v1/targets": .init(status: 200, data: targets("node-exporter:9100")),
+                  "second.test/api/v1/query": .init(status: 200, data: query(20)),
+                  "second.test/api/v1/targets": .init(status: 200, data: targets("second:9100")),
+                  "/api/v1/query_range": .init(status: 200, data: Data(#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#.utf8))]
+        }
+        let model = AppModel(defaults: defaults, startImmediately: false, session: session)
+        let first = model.selected
+        await first.refresh()
+        #expect(first.health == .good)
+        let secondProfile = HostProfile(name: "Second", endpoint: "http://second.test", nodeInstance: "second:9100")
+        try model.save(secondProfile)
+        let second = model.selected
+        await second.refresh()
+        #expect(second.metrics.cpu == 20)
+        #expect(first.metrics.cpu == 10)
+        #expect(second.targets.count == 1)
+        #expect(second.health == .good) // cAdvisor is optional for this profile.
+        let missing = HostMonitor(profile: HostProfile(name: "Missing", endpoint: "http://second.test", nodeInstance: "missing:9100"),
+                                  defaults: defaults, startImmediately: false, session: session)
+        await missing.refresh()
+        #expect(missing.alerts.contains("No scrape targets match this host profile."))
+        #expect(!missing.alerts.contains("Prometheus has no active scrape targets."))
+        model.select(first.profile.id)
+        #expect(model.selected.metrics.cpu == 10)
+        FixtureProtocol.responses.withLock { _ = $0.removeValue(forKey: "second.test/api/v1/query") }
+        await second.refresh()
+        #expect(model.selected.health == .good)
+        #expect(model.fleetHealth == .offline)
+        #expect(model.attentionCount == 1)
+        #expect(second.metrics.cpu == 20)
+        #expect(first.metrics.cpu == 10)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HEIMDAL_LIVE_TEST"] == "1"))

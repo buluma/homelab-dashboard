@@ -25,7 +25,7 @@ struct Panel<Content: View>: View {
 }
 
 struct ConnectionBanner: View {
-    var model: AppModel
+    var model: HostMonitor
     var body: some View {
         if model.error != nil || (model.lastUpdated != nil && model.isStale) {
             HStack(alignment: .top) {
@@ -45,7 +45,7 @@ struct ConnectionBanner: View {
 }
 
 struct OverviewView: View {
-    var model: AppModel
+    var model: HostMonitor
     @State private var showQuickLinks = false
     @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -53,7 +53,7 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageIntro(eyebrow: "Your homelab, at a glance", title: "Heimdal",
+                PageIntro(eyebrow: "Your homelab, at a glance", title: model.profile.name,
                           subtitle: "Private monitoring over Tailscale · \(model.host)")
                 ConnectionBanner(model: model)
                 hero
@@ -164,13 +164,13 @@ struct OverviewView: View {
                     }
                     .buttonStyle(.glass).disabled(model.isRefreshing)
                     .glassEffectID("refresh", in: glassNamespace)
-                    Button {
+                    if model.profile.showServiceLinks { Button {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { showQuickLinks.toggle() }
                     } label: {
                         Label("Dashboards", systemImage: showQuickLinks ? "minus" : "plus").padding(6)
                     }
-                    .buttonStyle(.glass).glassEffectID("links", in: glassNamespace)
-                    if showQuickLinks, let grafana = ServiceLinks.url(host: model.host, port: 3000) {
+                    .buttonStyle(.glass).glassEffectID("links", in: glassNamespace) }
+                    if showQuickLinks, model.profile.showServiceLinks, let grafana = ServiceLinks.url(host: model.host, port: 3000) {
                         Link(destination: grafana) { Label("Grafana", systemImage: "chart.bar").padding(12) }
                             .glassEffect(model.glass.interactive(), in: .capsule)
                             .glassEffectID("grafana", in: glassNamespace)
@@ -224,7 +224,7 @@ struct MetricCard: View {
 }
 
 struct ServicesView: View {
-    var model: AppModel
+    var model: HostMonitor
     @State private var search = ""
     private var filteredTargets: [MonitoredTarget] {
         model.targets.filter { search.isEmpty || ServiceLinks.title(for: $0.job).localizedCaseInsensitiveContains(search) || $0.instance.localizedCaseInsensitiveContains(search) }
@@ -233,16 +233,16 @@ struct ServicesView: View {
         model.containers.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
     }
     private var containerSourceLive: Bool {
-        !model.isStale && model.targets.contains { $0.job == "cadvisor" && $0.state(at: model.now) == .up }
+        model.containerIsFresh
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 PageIntro(eyebrow: "Behind the scenes", title: "Services",
-                          subtitle: "Scrape health and container observations from Heimdal’s monitoring stack.")
+                          subtitle: "Scrape health and container observations from the selected host’s monitoring stack.")
                 ConnectionBanner(model: model)
-                Panel {
+                if model.profile.showServiceLinks { Panel {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Open a dashboard").font(.headline)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 170))], alignment: .leading, spacing: 12) {
@@ -255,9 +255,10 @@ struct ServicesView: View {
                                 }
                             }
                         }
-                        Text("Quick links use Heimdal’s existing ports. A link is not a health check.")
+                        Text("Quick links use the selected host’s configured address. A link is not a health check.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
                 }
                 Panel {
                     VStack(alignment: .leading, spacing: 16) {
@@ -299,7 +300,7 @@ struct ServicesView: View {
                         Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
                             .font(.caption).foregroundStyle(.secondary)
                         if filteredContainers.isEmpty {
-                            Text(search.isEmpty ? "No container observations available." : "No matching containers.").foregroundStyle(.secondary)
+                            Text(search.isEmpty ? (model.profile.containerInstance.isEmpty ? "Container monitoring is not configured for this host." : "No container observations available.") : "No matching containers.").foregroundStyle(.secondary)
                         }
                         HStack {
                             Text("NAME").frame(maxWidth: .infinity, alignment: .leading)
@@ -330,34 +331,35 @@ struct ServicesView: View {
 
 struct PreferencesView: View {
     @Bindable var model: AppModel
-    @State private var endpoint = ""
-    @State private var instance = ""
-    @State private var connectionMessage: String?
+    @State private var editing: HostProfile?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            PageIntro(eyebrow: "Your connection", title: "Settings", subtitle: "Connect once. Keep an eye on things.")
+            PageIntro(eyebrow: "Your homelab", title: "Settings", subtitle: "Every host, one place.")
             VStack(alignment: .leading, spacing: 12) {
-                Text("Monitoring").font(.headline)
-                TextField("Prometheus URL", text: $endpoint, prompt: Text("http://100.110.136.4:9091"))
-                TextField("Node exporter instance", text: $instance)
                 HStack {
-                    Button("Save & Connect") {
-                        do {
-                            try model.configure(endpoint: endpoint, instance: instance)
-                            connectionMessage = nil
-                        } catch { connectionMessage = error.localizedDescription }
-                    }.buttonStyle(.glassProminent)
+                    Text("Hosts").font(.headline)
                     Spacer()
-                    if model.isRefreshing { ProgressView().controlSize(.small) }
+                    Button("Add host", systemImage: "plus") {
+                        editing = HostProfile(name: "", endpoint: model.selected.endpoint, nodeInstance: "")
+                    }.buttonStyle(.glass)
                 }
-                if let connectionMessage { Text(connectionMessage).font(.caption).foregroundStyle(.secondary) }
-                Label(model.health.rawValue, systemImage: model.health.symbol)
-                    .font(.caption).foregroundStyle(model.health.color)
-                Text("Uses read-only Prometheus queries over your tailnet. No agent or SSH credentials required.")
+                ForEach(model.monitors, id: \.profile.id) { monitor in
+                    HStack {
+                        Image(systemName: monitor.health.symbol).foregroundStyle(monitor.health.color)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(monitor.profile.name).font(.headline)
+                            Text(monitor.nodeInstance).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Edit") { editing = monitor.profile }
+                        Button("Remove", role: .destructive) { try? model.remove(monitor.profile.id) }
+                            .disabled(model.monitors.count == 1)
+                    }
+                }
+                Text("Each host polls independently. Profiles may use separate Prometheus servers or distinct exporter instances on a shared server.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .textFieldStyle(.roundedBorder)
             Form {
                 Section("Updates & alerts") {
                     Picker("Refresh every", selection: $model.interval) {
@@ -384,6 +386,61 @@ struct PreferencesView: View {
             Label("Native Liquid Glass · Swift 6 · Read-only monitoring", systemImage: "server.rack")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .onAppear { endpoint = model.endpoint; instance = model.nodeInstance }
+        .sheet(item: $editing) { profile in
+            HostEditor(profile: profile) { try model.save($0) }
+        }
+    }
+}
+
+struct HostEditor: View {
+    @State var profile: HostProfile
+    var save: (HostProfile) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(profile.name.isEmpty ? "Add a host" : "Edit host").font(.title2.weight(.semibold))
+            Form {
+                Section("Connection") {
+                    TextField("Name", text: $profile.name, prompt: Text("Controller"))
+                    TextField("Prometheus URL", text: $profile.endpoint)
+                    Text("Use this host’s server, or a shared Prometheus server that scrapes it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Host exporter") {
+                    TextField("Job", text: $profile.nodeJob)
+                    TextField("Instance", text: $profile.nodeInstance, prompt: Text("controller:9100"))
+                    Text("Use the exact job and instance labels shown in Prometheus targets.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Container exporter (optional)") {
+                    TextField("Job", text: $profile.containerJob)
+                    TextField("Instance", text: $profile.containerInstance)
+                    Text("Leave the instance empty for a host without cAdvisor.").font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Services") {
+                    Toggle("Show all targets on this Prometheus server", isOn: $profile.showAllTargets)
+                    Toggle("Use Heimdal service shortcuts", isOn: $profile.showServiceLinks)
+                    if profile.showServiceLinks {
+                        TextField("Dashboard host", text: $profile.linkHost, prompt: Text("Defaults to Prometheus host"))
+                        Text("Uses Heimdal’s application ports. Set a host address when using shared Prometheus.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            if let error { Text(error).foregroundStyle(.red).font(.caption) }
+            HStack {
+                Text("HTTP is supported for your tailnet; use HTTPS elsewhere.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save host") {
+                    do { try save(profile); dismiss() } catch { self.error = error.localizedDescription }
+                }
+                .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(width: 570, height: 690)
     }
 }

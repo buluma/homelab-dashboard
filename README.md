@@ -15,20 +15,26 @@ open dist/Heimdal.app
 
 For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` in Xcode to edit and run the HeimdalDashboard executable scheme. The script produces an ad-hoc signed local app bundle; distribution requires Developer ID signing and notarization.
 
-## Connection
+## Hosts & connection
 
-Defaults to Heimdal's existing Prometheus endpoint, `http://100.110.136.4:9091`, and the node exporter instance `node-exporter:9100`. Both are editable in Settings. The app only reads the Prometheus API; no new server component, SSH credentials, or Docker privileges are required. This endpoint is reachable through the private tailnet.
+Heimdal is the initial host, using `http://100.110.136.4:9091`, node instance `node-exporter:9100`, and container instance `cadvisor:8080`. Existing single-host connection settings are migrated automatically into this profile.
 
-The app bundle permits HTTP only for Heimdal's IP and MagicDNS name (`shadownet.tailb95e.ts.net`). Use HTTPS for other hosts, or add a deliberate host-specific exception in the build script. TLS certificate validation remains enabled. See Apple's [ATS domain exception documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains).
+In **Settings → Add host**, enter a name, Prometheus URL, and the exact node exporter job/instance labels from Prometheus targets. Add a cAdvisor job/instance if available; leave its instance empty for a host without container monitoring. Profiles can share one Prometheus endpoint while selecting distinct exporters, or use separate servers.
 
-Host queries are scoped to `job="node-exporter"` and the selected instance. Containers use `job="cadvisor"`. If your monitoring job names differ, adjust `MetricsQueries` in `PrometheusClient.swift`. Changing the endpoint clears the old snapshot before reconnecting. Dashboard quick links use the endpoint's host and Heimdal's existing application ports.
+Switch hosts using the sidebar or toolbar. Each host polls independently and retains its own snapshot, history, errors, and activity while you view another host. The menu bar icon reflects the worst host status, and its panel lists every host. Editing a profile reconnects only that host. Remove is disabled when only one profile remains.
+
+New profiles show only their configured node and container scrape targets. Enable **Show all targets on this Prometheus server** if you want the endpoint's complete target list (as on the initial Heimdal profile). Health then includes every displayed target. Queries always select exact job/instance labels, including cAdvisor, so identically named containers on different hosts are not merged.
+
+Heimdal's application shortcuts are enabled on the initial profile. Other profiles can opt into these ports and specify a separate dashboard host when using a shared Prometheus server; otherwise the dashboard address defaults to the Prometheus host. These are links, not health probes.
+
+The app only reads the Prometheus API; no server agent, SSH credentials, or Docker privileges are required. HTTP permissions are limited to Tailscale's IPv4/IPv6 ranges and this tailnet's MagicDNS domain (`tailb95e.ts.net`). Use HTTPS outside the tailnet, or add a deliberate host-specific exception in the build script. TLS certificate validation remains enabled. See Apple's [ATS domain exception documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains).
 
 ## Features
 
 - **Overview:** CPU, memory, root disk, network rates, uptime, one hour of CPU/memory history, active alerts, and connection/alert changes during this app session.
 - **Services:** Prometheus target scrape health, cAdvisor container observations with CPU/memory usage, search, and quick links to Grafana, Portainer, Immich, Rollcall, TGDL, Redmine Dashboard, and Ollama Web UI.
-- **Settings:** endpoint, node instance, polling every 15–120 seconds, disk warning threshold, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Saved locally using UserDefaults.
-- **Menu bar:** overall health, metrics, alerts, navigation, refresh, Settings, and Quit. Polling continues when the main window is closed.
+- **Settings:** add/edit/remove host profiles and exporter selectors, polling every 15–120 seconds, disk warning threshold, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Profiles, selected host, and global display/update preferences are saved locally using UserDefaults.
+- **Menu bar:** fleet health, individual host status, selected-host metrics and alerts, navigation, refresh, Settings, and Quit. Polling continues when the main window is closed.
 - **Native controls:** sidebar collapse, glass buttons, and an animated Grafana link revealed by the Dashboards button. The animation respects Reduce Motion; SwiftUI handles the material's accessibility behavior.
 - **Keyboard:** ⌘1 Overview, ⌘2 Services, ⌘R refresh, ⌘, Settings.
 
@@ -50,4 +56,4 @@ swift test
 HEIMDAL_LIVE_TEST=1 swift test
 ```
 
-Tests cover decoding, non-finite samples, ambiguous hosts, container resource joins, stale target status, endpoint validation, API errors, and retaining a snapshot after an HTTP failure while marking it unavailable.
+Tests cover profile migration/persistence, host isolation, shared-server exporter scoping, unselected-host failures in fleet status, decoding, non-finite samples, ambiguous hosts, container resource joins, stale target status, endpoint validation, API errors, and retaining a snapshot after an HTTP failure while marking it unavailable.

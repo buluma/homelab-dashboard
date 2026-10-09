@@ -54,8 +54,8 @@ struct ActivityEvent: Identifiable {
 }
 
 @MainActor @Observable
-final class AppModel {
-    var page: Page = .overview
+final class HostMonitor {
+    let profile: HostProfile
     private(set) var endpoint: String
     private(set) var nodeInstance: String
     var interval: Double { didSet { defaults.set(interval, forKey: "pollInterval"); startPolling() } }
@@ -93,7 +93,10 @@ final class AppModel {
         return error != nil || now.timeIntervalSince(lastUpdated) > max(90, interval * 3)
     }
     var nodeIsFresh: Bool {
-        !isStale && targets.contains { $0.job == "node-exporter" && $0.instance == nodeInstance && $0.state(at: now) == .up }
+        !isStale && targets.contains { $0.job == profile.nodeJob && $0.instance == nodeInstance && $0.state(at: now) == .up }
+    }
+    var containerIsFresh: Bool {
+        !isStale && targets.contains { $0.job == profile.containerJob && $0.instance == profile.containerInstance && $0.state(at: now) == .up }
     }
     var upCount: Int { targets.filter { $0.state(at: now) == .up }.count }
     var observedCount: Int { containers.filter { $0.isRecent(at: now) }.count }
@@ -108,12 +111,12 @@ final class AppModel {
         for target in targets where target.state(at: now) != .up {
             messages.append("\(ServiceLinks.title(for: target.job)): scrape \(target.state(at: now).rawValue.lowercased()).")
         }
-        if targets.isEmpty { messages.append("Prometheus has no active scrape targets.") }
+        if targets.isEmpty { messages.append(profile.showAllTargets ? "Prometheus has no active scrape targets." : "No scrape targets match this host profile.") }
         if !nodeIsFresh { messages.append("Selected host metrics are unavailable or stale.") }
         if metrics.cpu == nil || metrics.memoryPercent == nil || metrics.diskPercent == nil {
             messages.append("Some host metrics are missing. Check the node instance.")
         }
-        if !targets.contains(where: { $0.job == "cadvisor" && $0.state(at: now) == .up }) {
+        if !profile.containerInstance.isEmpty && !containerIsFresh {
             messages.append("Container observations are unavailable or stale.")
         }
         return messages
@@ -127,13 +130,14 @@ final class AppModel {
         if lastUpdated == nil { return error == nil ? "Connecting over your tailnet…" : "No snapshot yet" }
         return isStale ? "Last known data · \(lastUpdated!.formatted(date: .omitted, time: .shortened))" : "\(upCount)/\(targets.count) scrape targets up · \(observedCount) containers observed"
     }
-    var host: String { URLComponents(string: endpoint)?.host ?? "Heimdal" }
+    var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
-    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared) {
+    init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared) {
+        self.profile = profile
         self.defaults = defaults
         self.session = session
-        endpoint = defaults.string(forKey: "prometheusEndpoint") ?? "http://100.110.136.4:9091"
-        nodeInstance = defaults.string(forKey: "nodeInstance") ?? "node-exporter:9100"
+        endpoint = profile.endpoint
+        nodeInstance = profile.nodeInstance
         interval = max(15, min(120, defaults.object(forKey: "pollInterval") as? Double ?? 30))
         diskThreshold = max(50, min(99, defaults.object(forKey: "diskThreshold") as? Double ?? 80))
         accent = Accent(rawValue: defaults.string(forKey: "accent") ?? "") ?? .blue
@@ -146,21 +150,6 @@ final class AppModel {
     deinit {
         pollTask?.cancel()
         clockTask?.cancel()
-    }
-
-    func configure(endpoint raw: String, instance: String) throws {
-        let url = try PrometheusClient.endpoint(raw)
-        let instance = instance.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instance.isEmpty else { throw MonitorError.invalidEndpoint }
-        generation += 1
-        endpoint = url.absoluteString
-        nodeInstance = instance
-        defaults.set(endpoint, forKey: "prometheusEndpoint")
-        defaults.set(nodeInstance, forKey: "nodeInstance")
-        metrics = HostMetrics(); targets = []; containers = []; history = []; activity = []
-        lastUpdated = nil; error = nil; historyError = nil; historyFetched = nil
-        previousAlerts = []; isRefreshing = false
-        startPolling()
     }
 
     private func startClock() {
@@ -194,9 +183,9 @@ final class AppModel {
         defer { if revision == generation { isRefreshing = false } }
         do {
             let client = PrometheusClient(baseURL: try PrometheusClient.endpoint(endpoint), session: session)
-            async let hostResult = client.query(MetricsQueries.host(instance: instance))
+            async let hostResult = client.query(MetricsQueries.host(instance: instance, job: profile.nodeJob))
             async let targetResult = client.targets()
-            async let containerResult = client.query(MetricsQueries.containers)
+            async let containerResult: [Series] = profile.containerInstance.isEmpty ? [] : client.query(MetricsQueries.containers(instance: profile.containerInstance, job: profile.containerJob))
             let (hostSeries, newTargets, containerSeries) = try await (hostResult, targetResult, containerResult)
             try Task.checkCancellation()
             guard revision == generation else { return }
@@ -204,10 +193,10 @@ final class AppModel {
             let recovered = error != nil
             let first = lastUpdated == nil
             metrics = newMetrics
-            targets = newTargets
+            targets = newTargets.filter { profile.showAllTargets || ($0.job == profile.nodeJob && $0.instance == profile.nodeInstance) || (!profile.containerInstance.isEmpty && $0.job == profile.containerJob && $0.instance == profile.containerInstance) }
             containers = MetricsQueries.decodeContainers(containerSeries)
             now = Date(); lastUpdated = now; error = nil
-            if first { record("Connected to Heimdal monitoring.") }
+            if first { record("Connected to \(profile.name) monitoring.") }
             if recovered { record("Connection restored.") }
             let newAlerts = Set(alerts)
             for message in newAlerts.subtracting(previousAlerts).sorted() { record(message, warning: true) }
@@ -216,7 +205,7 @@ final class AppModel {
 
             if historyFetched == nil || now.timeIntervalSince(historyFetched!) >= 120 {
                 do {
-                    let points = try await client.history(instance: instance, now: now)
+                    let points = try await client.history(instance: instance, now: now, job: profile.nodeJob)
                     try Task.checkCancellation()
                     guard revision == generation else { return }
                     history = points; historyFetched = Date(); historyError = nil
@@ -231,7 +220,7 @@ final class AppModel {
             if let known = error as? MonitorError { message = known.localizedDescription }
             else if error is DecodingError { message = "Prometheus returned a response the app could not read." }
             else if let network = error as? URLError, network.code == .appTransportSecurityRequiresSecureConnection {
-                message = "macOS blocked HTTP for this host. Use HTTPS; HTTP permission is scoped to Heimdal."
+                message = "macOS blocked HTTP for this host. Use HTTPS; HTTP permission is scoped to your tailnet."
             }
             else { message = "Cannot reach Prometheus. Check Tailscale and the endpoint in Settings." }
             if self.error != message { record(message, warning: true) }

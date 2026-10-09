@@ -134,8 +134,8 @@ enum MetricsQueries {
     static func tagged(_ query: String, _ label: String) -> String {
         "label_replace((\(query)), \"dashboard_metric\", \"\(label)\", \"\", \"\")"
     }
-    static func expressions(instance: String) -> [(String, String)] {
-        let node = "job=\"node-exporter\",instance=\(quote(instance))"
+    static func expressions(instance: String, job: String = "node-exporter") -> [(String, String)] {
+        let node = "job=\(quote(job)),instance=\(quote(instance))"
         let disk = "\(node),mountpoint=\"/\",fstype!~\"tmpfs|overlay\""
         let network = "\(node),device!~\"lo|docker.*|veth.*|br-.*\""
         return [
@@ -151,17 +151,21 @@ enum MetricsQueries {
             ("boot", "node_boot_time_seconds{\(node)}")
         ]
     }
-    static func host(instance: String) -> String {
-        expressions(instance: instance).map { tagged($0.1, $0.0) }.joined(separator: " or ")
+    static func host(instance: String, job: String = "node-exporter") -> String {
+        expressions(instance: instance, job: job).map { tagged($0.1, $0.0) }.joined(separator: " or ")
     }
-    static func history(instance: String) -> String {
-        expressions(instance: instance).prefix(2).map { tagged($0.1, $0.0) }.joined(separator: " or ")
+    static func history(instance: String, job: String = "node-exporter") -> String {
+        expressions(instance: instance, job: job).prefix(2).map { tagged($0.1, $0.0) }.joined(separator: " or ")
     }
-    static let containers: String = [
-        tagged("max by (name) (container_last_seen{job=\"cadvisor\",name!=\"\"})", "seen"),
-        tagged("sum by (name) (rate(container_cpu_usage_seconds_total{job=\"cadvisor\",name!=\"\"}[5m])) * 100", "cpu"),
-        tagged("max by (name) (container_memory_working_set_bytes{job=\"cadvisor\",name!=\"\"})", "memory")
-    ].joined(separator: " or ")
+    static var containers: String { containers(instance: "cadvisor:8080") }
+    static func containers(instance: String, job: String = "cadvisor") -> String {
+        let selector = "job=\(quote(job)),instance=\(quote(instance)),name!=\"\""
+        return [
+            tagged("max by (name) (container_last_seen{\(selector)})", "seen"),
+            tagged("sum by (name) (rate(container_cpu_usage_seconds_total{\(selector)}[5m])) * 100", "cpu"),
+            tagged("max by (name) (container_memory_working_set_bytes{\(selector)})", "memory")
+        ].joined(separator: " or ")
+    }
 
     static func decodeContainers(_ series: [Series]) -> [ContainerObservation] {
         var grouped: [String: [String: Double]] = [:]
@@ -211,9 +215,9 @@ struct PrometheusClient: Sendable {
         let result: TargetResponse = try await request("api/v1/targets")
         return result.activeTargets.sorted { $0.id < $1.id }
     }
-    func history(instance: String, now: Date) async throws -> [HistoryPoint] {
+    func history(instance: String, now: Date, job: String = "node-exporter") async throws -> [HistoryPoint] {
         let result: QueryResult = try await request("api/v1/query_range", parameters: [
-            "query": MetricsQueries.history(instance: instance),
+            "query": MetricsQueries.history(instance: instance, job: job),
             "start": String(now.addingTimeInterval(-3600).timeIntervalSince1970),
             "end": String(now.timeIntervalSince1970), "step": "60s", "timeout": "8s"
         ])

@@ -24,10 +24,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSAppTransportSecurity</key><dict>
 <key>NSAllowsLocalNetworking</key><true/>
 <key>NSExceptionDomains</key><dict>
-<key>100.110.136.4</key><dict>
+<key>100.64.0.0/10</key><dict>
 <key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
 </dict>
-<key>shadownet.tailb95e.ts.net</key><dict>
+<key>fd7a:115c:a1e0::/48</key><dict>
+<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+</dict>
+<key>tailb95e.ts.net</key><dict>
+<key>NSIncludesSubdomains</key><true/>
 <key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
 </dict>
 </dict>
