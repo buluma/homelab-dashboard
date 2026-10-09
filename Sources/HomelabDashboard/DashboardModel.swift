@@ -315,7 +315,8 @@ final class HostMonitor {
             evaluateAlerts()
         }
     }
-    /// Lists every container Docker knows, stopped ones included. Failures keep the last list and surface the reason.
+    /// Lists every container Docker knows, stopped ones included. A failure drops the list, since stale states would be
+    /// shown as current, and surfaces the reason; the page falls back to cAdvisor only.
     func refreshInventory() async {
         guard let docker else { return }
         do {
@@ -325,6 +326,7 @@ final class HostMonitor {
             inventoryError = nil
         } catch {
             guard !Task.isCancelled else { return }
+            inventory = []
             inventoryError = error.localizedDescription
         }
     }

@@ -270,7 +270,7 @@ struct DockerSSHTests {
         #expect(rows.allSatisfy { $0.state == nil })
     }
 
-    @MainActor @Test func inventoryRefreshStoresContainersAndKeepsThemOnFailure() async {
+    @MainActor @Test func inventoryRefreshStoresContainersAndClearsThemOnFailure() async {
         let runner = FakeRunner()
         runner.result = SSHResult(status: 0, stdout: Self.psOutput, stderr: "")
         let defaults = UserDefaults(suiteName: "inventory-\(UUID().uuidString)")!
@@ -280,8 +280,13 @@ struct DockerSSHTests {
         #expect(monitor.inventoryError == nil)
         runner.result = SSHResult(status: 255, stdout: "", stderr: "ssh: connect to host x port 22: Operation timed out")
         await monitor.refreshInventory()
-        #expect(monitor.inventory.count == 3)
+        // A stale list would show states Docker may no longer have, so the page falls back to cAdvisor only.
+        #expect(monitor.inventory.isEmpty)
         #expect(monitor.inventoryError == DockerError.unreachable.localizedDescription)
+        runner.result = SSHResult(status: 0, stdout: Self.psOutput, stderr: "")
+        await monitor.refreshInventory()
+        #expect(monitor.inventory.count == 3)
+        #expect(monitor.inventoryError == nil)
     }
 
     @MainActor @Test func inventoryRefreshWithoutSSHTargetDoesNothing() async {
