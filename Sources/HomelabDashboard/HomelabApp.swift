@@ -14,6 +14,12 @@ struct HomelabApp: App {
         .defaultSize(width: 1120, height: 800)
         .windowResizability(.contentMinSize)
         .commands {
+            CommandGroup(after: .sidebar) {
+                Button("Back") { model.goBack() }
+                    .keyboardShortcut("[", modifiers: .command).disabled(!model.canGoBack)
+                Button("Forward") { model.goForward() }
+                    .keyboardShortcut("]", modifiers: .command).disabled(!model.canGoForward)
+            }
             CommandMenu("Monitor") {
                 Button("Fleet") { model.page = .fleet }.keyboardShortcut("0")
                 Button("Overview") { model.page = .overview }.keyboardShortcut("1")
@@ -54,7 +60,7 @@ struct ContentView: View {
                 }
                 Section("Hosts") {
                     ForEach(model.monitors, id: \.profile.id) { monitor in
-                        Button { model.select(monitor.profile.id); if model.page == .fleet { model.page = .overview } } label: {
+                        Button { model.navigate(to: model.page == .fleet ? .overview : model.page, hostID: monitor.profile.id) } label: {
                             HStack {
                                 Circle().fill(monitor.health.color).frame(width: 7, height: 7)
                                 Text(monitor.profile.name)
@@ -92,6 +98,12 @@ struct ContentView: View {
             }
             .navigationTitle(model.page.rawValue)
             .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    Button { model.goBack() } label: { Label("Back", systemImage: "chevron.left") }
+                        .disabled(!model.canGoBack).help("Back (⌘[)")
+                    Button { model.goForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                        .disabled(!model.canGoForward).help("Forward (⌘])")
+                }
                 ToolbarItem(placement: .navigation) {
                     Menu {
                         Picker("Host", selection: $model.selectedID) {

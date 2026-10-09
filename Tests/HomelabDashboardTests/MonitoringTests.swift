@@ -236,6 +236,57 @@ struct MonitoringTests {
         #expect(reloaded.selectedID == original.id)
     }
 
+    @MainActor @Test func navigationRestoresPageAndHostAndClearsForwardBranch() throws {
+        let suite = "Navigation-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        let controller = try #require(model.monitors.first { $0.profile.name == "Controller" }).profile.id
+        let pihole = try #require(model.monitors.first { $0.profile.name == "Pi-hole" }).profile.id
+        #expect(!model.canGoBack && !model.canGoForward)
+        model.navigate(to: .overview, hostID: controller)
+        model.navigate(to: .services, hostID: pihole)
+        model.goBack()
+        #expect(model.page == .overview && model.selectedID == controller)
+        #expect(model.canGoForward)
+        model.navigate(to: .overview, hostID: controller) // Duplicate selection keeps forward history.
+        #expect(model.canGoForward)
+        model.goForward()
+        #expect(model.page == .services && model.selectedID == pihole)
+        model.goBack()
+        model.page = .settings
+        #expect(!model.canGoForward)
+        model.goForward()
+        #expect(model.page == .settings)
+        model.goBack()
+        #expect(model.page == .overview && model.selectedID == controller)
+        model.goBack()
+        #expect(model.page == .fleet && !model.canGoBack)
+        model.goBack()
+        #expect(model.page == .fleet)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        #expect(!reloaded.canGoBack && !reloaded.canGoForward)
+    }
+
+    @MainActor @Test func navigationPrunesDeletedHostsAndIgnoresInvalidHosts() throws {
+        let suite = "NavigationDeletion-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        let first = model.selectedID
+        let second = model.monitors[1].profile.id
+        model.navigate(to: .overview, hostID: second)
+        model.page = .services
+        model.goBack()
+        try model.remove(second)
+        #expect(model.selectedID == first && !model.canGoForward)
+        model.selectedID = second
+        #expect(model.selectedID == first)
+        model.goBack()
+        #expect(model.page == .fleet && model.selectedID == first)
+        #expect(!model.canGoBack)
+    }
+
     @MainActor @Test func controllerPiHoleMigrationPreservesCustomSettings() throws {
         let suite = "ControllerPiHole-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

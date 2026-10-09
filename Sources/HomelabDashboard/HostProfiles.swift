@@ -99,10 +99,25 @@ enum ProfileError: LocalizedError {
 
 @MainActor @Observable
 final class AppModel {
-    var page: Page = .fleet
+    private struct Destination: Equatable {
+        var page: Page
+        var hostID: UUID
+    }
+    private var destination = Destination(page: .fleet, hostID: UUID())
+    private var backHistory: [Destination] = []
+    private var forwardHistory: [Destination] = []
+    var page: Page {
+        get { destination.page }
+        set { navigate(to: newValue, hostID: selectedID) }
+    }
+    var canGoBack: Bool { !backHistory.isEmpty }
+    var canGoForward: Bool { !forwardHistory.isEmpty }
     let notifications: AlertNotifications
     private(set) var monitors: [HostMonitor]
-    var selectedID: UUID { didSet { defaults.set(selectedID.uuidString, forKey: "selectedHostID") } }
+    var selectedID: UUID {
+        get { destination.hostID }
+        set { navigate(to: page, hostID: newValue) }
+    }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let autoStart: Bool
@@ -177,15 +192,35 @@ final class AppModel {
             defaults.set(2, forKey: "piHoleProfilesVersion")
         }
         monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
-        selectedID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
+        let initialID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
+        destination = Destination(page: .fleet, hostID: initialID)
         for monitor in monitors { wireNotifications(monitor) }
         persist()
     }
-    func select(_ id: UUID) {
-        guard monitors.contains(where: { $0.profile.id == id }) else { return }
-        selectedID = id
+    func navigate(to page: Page, hostID: UUID? = nil) {
+        let next = Destination(page: page, hostID: hostID ?? selectedID)
+        guard monitors.contains(where: { $0.profile.id == next.hostID }), next != destination else { return }
+        backHistory.append(destination)
+        if backHistory.count > 100 { backHistory.removeFirst() }
+        forwardHistory.removeAll()
+        restore(next)
     }
+    private func restore(_ next: Destination) {
+        destination = next
+        defaults.set(next.hostID.uuidString, forKey: "selectedHostID")
+    }
+    func goBack() {
+        guard let previous = backHistory.popLast() else { return }
+        forwardHistory.append(destination)
+        restore(previous)
+    }
+    func goForward() {
+        guard let next = forwardHistory.popLast() else { return }
+        backHistory.append(destination)
+        restore(next)
+    }
+    func select(_ id: UUID) { navigate(to: page, hostID: id) }
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
         let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session)
@@ -202,7 +237,9 @@ final class AppModel {
         guard let index = monitors.firstIndex(where: { $0.profile.id == id }) else { return }
         monitors[index].stopPolling()
         monitors.remove(at: index)
-        if selectedID == id { selectedID = monitors[0].profile.id }
+        backHistory.removeAll { $0.hostID == id }
+        forwardHistory.removeAll { $0.hostID == id }
+        if selectedID == id { restore(Destination(page: page, hostID: monitors[0].profile.id)) }
         persist()
     }
     func refresh() async {

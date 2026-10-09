@@ -36,7 +36,7 @@ struct FleetView: View {
                                     if monitor.activeAlerts.count > 3 { Text("+\(monitor.activeAlerts.count - 3) more alerts").font(.caption) }
                                 }
                                 Button("Open host", systemImage: "arrow.up.right") {
-                                    model.select(monitor.profile.id); model.page = .overview
+                                    model.navigate(to: .overview, hostID: monitor.profile.id)
                                 }.buttonStyle(.glass)
                             }
                         }
