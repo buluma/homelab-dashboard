@@ -102,8 +102,9 @@ struct ContentView: View {
                         Label(model.selected.profile.name, systemImage: "server.rack")
                             .labelStyle(.titleOnly)
                     }
+                    .menuStyle(.borderlessButton)
                     .labelStyle(.titleOnly)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 10)
                     .fixedSize()
                     .accessibilityLabel("Host: \(model.selected.profile.name)")
                     .help("Select a host")
