@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
-@testable import HeimdalDashboard
+@testable import HomelabDashboard
 
 private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     struct Response: Sendable { let status: Int; let data: Data }
@@ -120,7 +120,7 @@ struct MonitoringTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("https://legacy.example", forKey: "prometheusEndpoint")
         defaults.set("legacy:9100", forKey: "nodeInstance")
-        let model = AppModel(defaults: defaults, startImmediately: false)
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
         #expect(model.monitors.count == 1)
         #expect(model.selected.endpoint == "https://legacy.example")
         #expect(model.selected.nodeInstance == "legacy:9100")
@@ -129,7 +129,7 @@ struct MonitoringTests {
         try model.save(second)
         #expect(model.monitors.count == 2)
         #expect(model.selectedID == second.id)
-        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
         #expect(reloaded.monitors.count == 2)
         #expect(reloaded.selectedID == second.id)
         try model.remove(second.id)
@@ -184,7 +184,7 @@ struct MonitoringTests {
                   "second.test/api/v1/targets": .init(status: 200, data: targets("second:9100")),
                   "/api/v1/query_range": .init(status: 200, data: Data(#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#.utf8))]
         }
-        let model = AppModel(defaults: defaults, startImmediately: false, session: session)
+        let model = AppModel(defaults: defaults, startImmediately: false, session: session, seedBuiltIns: false)
         let first = model.selected
         await first.refresh()
         #expect(first.health == .good)
@@ -212,19 +212,43 @@ struct MonitoringTests {
         #expect(first.metrics.cpu == 10)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["HEIMDAL_LIVE_TEST"] == "1"))
+    @MainActor @Test func builtInHostsSeedOnceAndPreserveOlderProfiles() throws {
+        let suite = "HomelabSeed-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let original = HostProfile.heimdal
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode([original])) as! [[String: Any]]
+        json[0].removeValue(forKey: "customLinks") // Simulate a profile saved before custom links existed.
+        defaults.set(try JSONSerialization.data(withJSONObject: json), forKey: "hostProfiles")
+        defaults.set(original.id.uuidString, forKey: "selectedHostID")
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        #expect(model.monitors.count == 3)
+        #expect(model.selectedID == original.id)
+        let controller = try #require(model.monitors.first { $0.profile.name == "Controller" })
+        #expect(controller.profile.nodeJob == "ctrl-node-exporter")
+        #expect(controller.profile.dashboardLinks.contains { $0.address.contains(":8082/admin/") })
+        let pihole = try #require(model.monitors.first { $0.profile.name == "Pi-hole" })
+        #expect(pihole.profile.containerInstance == "10.0.0.198:8080")
+        try model.remove(controller.profile.id)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        #expect(reloaded.monitors.count == 2) // Removed built-ins must not reappear.
+        #expect(reloaded.selectedID == original.id)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1" || ProcessInfo.processInfo.environment["HEIMDAL_LIVE_TEST"] == "1"))
     func livePrometheusSmoke() async throws {
-        let client = PrometheusClient(baseURL: try PrometheusClient.endpoint("http://100.110.136.4:9091"))
-        let metrics = try HostMetrics.decode(await client.query(MetricsQueries.host(instance: "node-exporter:9100")))
-        #expect(metrics.cpu != nil)
-        #expect((metrics.memoryTotal ?? 0) > 0)
-        #expect((metrics.diskTotal ?? 0) > 0)
-        let targets = try await client.targets()
-        #expect(!targets.isEmpty)
-        #expect(targets.contains { $0.job == "node-exporter" })
-        let containers = try await client.query(MetricsQueries.containers)
-        #expect(!MetricsQueries.decodeContainers(containers).isEmpty)
-        let history = try await client.history(instance: "node-exporter:9100", now: Date())
-        #expect(!history.isEmpty)
+        for profile in [HostProfile.heimdal, .controller, .piHole] {
+            let client = PrometheusClient(baseURL: try PrometheusClient.endpoint(profile.endpoint))
+            let metrics = try HostMetrics.decode(await client.query(MetricsQueries.host(instance: profile.nodeInstance, job: profile.nodeJob)))
+            #expect(metrics.cpu != nil)
+            #expect((metrics.memoryTotal ?? 0) > 0)
+            #expect((metrics.diskTotal ?? 0) > 0)
+            let targets = try await client.targets()
+            #expect(targets.contains { $0.job == profile.nodeJob && $0.instance == profile.nodeInstance })
+            let containers = try await client.query(MetricsQueries.containers(instance: profile.containerInstance, job: profile.containerJob))
+            #expect(!MetricsQueries.decodeContainers(containers).isEmpty)
+            let history = try await client.history(instance: profile.nodeInstance, now: Date(), job: profile.nodeJob)
+            #expect(!history.isEmpty)
+        }
     }
 }

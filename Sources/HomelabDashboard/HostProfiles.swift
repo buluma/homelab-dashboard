@@ -2,6 +2,13 @@ import Foundation
 import Observation
 import SwiftUI
 
+struct DashboardLink: Codable, Identifiable, Equatable, Sendable {
+    var title: String
+    var address: String
+    var id: String { title + "|" + address }
+    var url: URL? { URL(string: address) }
+}
+
 struct HostProfile: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var name: String
@@ -13,10 +20,34 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
     var linkHost = ""
     var showServiceLinks = false
     var showAllTargets = false
+    var customLinks: [DashboardLink]?
 
     static var heimdal: Self {
         Self(name: "Heimdal", endpoint: "http://100.110.136.4:9091", nodeInstance: "node-exporter:9100",
              containerInstance: "cadvisor:8080", showServiceLinks: true, showAllTargets: true)
+    }
+    static var controller: Self {
+        Self(name: "Controller", endpoint: "http://100.117.132.92:9091", nodeJob: "ctrl-node-exporter",
+             nodeInstance: "node-exporter:9100", containerJob: "ctrl-cadvisor", containerInstance: "cadvisor:8080",
+             showAllTargets: true, customLinks: [
+                DashboardLink(title: "Grafana", address: "http://100.117.132.92:3000/"),
+                DashboardLink(title: "Portainer", address: "http://100.117.132.92:9000/"),
+                DashboardLink(title: "Pi-hole", address: "http://100.117.132.92:8082/admin/"),
+                DashboardLink(title: "Uptime Kuma", address: "http://100.117.132.92:3001/")
+             ])
+    }
+    static var piHole: Self {
+        Self(name: "Pi-hole", endpoint: "http://100.75.249.92:9091", nodeInstance: "node-exporter:9100",
+             containerInstance: "10.0.0.198:8080", showAllTargets: true,
+             customLinks: [DashboardLink(title: "Pi-hole Admin", address: "http://100.75.249.92/admin/")])
+    }
+    var dashboardLinks: [DashboardLink] {
+        if let customLinks, !customLinks.isEmpty { return customLinks }
+        guard showServiceLinks else { return [] }
+        let host = linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? "") : linkHost
+        return ServiceLinks.destinations.compactMap { name, port, path in
+            ServiceLinks.url(host: host, port: port, path: path).map { DashboardLink(title: name, address: $0.absoluteString) }
+        }
     }
     func validated() throws -> Self {
         var copy = self
@@ -36,6 +67,13 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
                   parts.host == copy.linkHost, parts.user == nil, parts.password == nil,
                   parts.port == nil, parts.path.isEmpty, parts.query == nil, parts.fragment == nil else {
                 throw ProfileError.invalidLinkHost
+            }
+        }
+        if let links = copy.customLinks {
+            copy.customLinks = try links.map { link in
+                let title = link.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { throw ProfileError.requiredFields }
+                return DashboardLink(title: title, address: try PrometheusClient.endpoint(link.address).absoluteString)
             }
         }
         return copy
@@ -102,7 +140,7 @@ final class AppModel {
     }
     var colorScheme: ColorScheme? { monitors[0].colorScheme }
 
-    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared) {
+    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true) {
         self.defaults = defaults; self.session = session; autoStart = startImmediately
         let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
         var seen: Set<UUID> = []
@@ -112,6 +150,14 @@ final class AppModel {
             original.endpoint = defaults.string(forKey: "prometheusEndpoint") ?? original.endpoint
             original.nodeInstance = defaults.string(forKey: "nodeInstance") ?? original.nodeInstance
             profiles = [(try? original.validated()) ?? .heimdal]
+        }
+        if seedBuiltIns && defaults.integer(forKey: "builtInHostsVersion") < 1 {
+            for preset in [HostProfile.controller, .piHole] {
+                if !profiles.contains(where: { ($0.endpoint == preset.endpoint && $0.nodeInstance == preset.nodeInstance && $0.nodeJob == preset.nodeJob) || $0.name.caseInsensitiveCompare(preset.name) == .orderedSame }) {
+                    profiles.append(preset)
+                }
+            }
+            defaults.set(1, forKey: "builtInHostsVersion")
         }
         monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
         selectedID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))

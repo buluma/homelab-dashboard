@@ -2,11 +2,11 @@ import AppKit
 import SwiftUI
 
 @main
-struct HeimdalApp: App {
+struct HomelabApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("Heimdal", id: "main") {
+        Window("Homelab Dashboard", id: "main") {
             ContentView(model: model)
                 .tint(model.accent.color)
                 .preferredColorScheme(model.colorScheme)
@@ -33,7 +33,7 @@ struct HeimdalApp: App {
                 .tint(model.accent.color)
                 .preferredColorScheme(model.colorScheme)
         } label: {
-            Label("Heimdal · \(model.fleetHealth.rawValue)", systemImage: model.fleetHealth.symbol)
+            Label("Homelab · \(model.fleetHealth.rawValue)", systemImage: model.fleetHealth.symbol)
         }
         .menuBarExtraStyle(.window)
     }
@@ -121,7 +121,7 @@ struct TrayView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Label("Heimdal · \(model.monitors.count) hosts", systemImage: "server.rack").font(.title3.weight(.semibold))
+                Label("Homelab · \(model.monitors.count) hosts", systemImage: "server.rack").font(.title3.weight(.semibold))
                 Spacer()
                 Image(systemName: model.fleetHealth.symbol).foregroundStyle(model.fleetHealth.color)
             }

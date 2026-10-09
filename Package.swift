@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "HeimdalDashboard",
+    name: "HomelabDashboard",
     platforms: [.macOS("26.0")],
-    products: [.executable(name: "HeimdalDashboard", targets: ["HeimdalDashboard"])],
+    products: [.executable(name: "HomelabDashboard", targets: ["HomelabDashboard"])],
     targets: [
-        .executableTarget(name: "HeimdalDashboard"),
-        .testTarget(name: "HeimdalDashboardTests", dependencies: ["HeimdalDashboard"])
+        .executableTarget(name: "HomelabDashboard"),
+        .testTarget(name: "HomelabDashboardTests", dependencies: ["HomelabDashboard"])
     ],
     swiftLanguageModes: [.v6]
 )

@@ -5,22 +5,22 @@ configuration="${1:-debug}"
 case "$configuration" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >&2; exit 1 ;; esac
 swift build -c "$configuration"
 binary_dir="$(swift build -c "$configuration" --show-bin-path)"
-app="dist/Heimdal.app"
+app="dist/Homelab Dashboard.app"
 mkdir -p "$app/Contents/MacOS"
-cp "$binary_dir/HeimdalDashboard" "$app/Contents/MacOS/HeimdalDashboard"
+cp "$binary_dir/HomelabDashboard" "$app/Contents/MacOS/HomelabDashboard"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>HeimdalDashboard</string>
+<key>CFBundleExecutable</key><string>HomelabDashboard</string>
 <key>CFBundleIdentifier</key><string>space.opsio.heimdal-dashboard</string>
-<key>CFBundleName</key><string>Heimdal</string>
+<key>CFBundleName</key><string>Homelab Dashboard</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>Read Heimdal monitoring metrics over your private network.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Read homelab monitoring metrics over your private network.</string>
 <key>NSAppTransportSecurity</key><dict>
 <key>NSAllowsLocalNetworking</key><true/>
 <key>NSExceptionDomains</key><dict>

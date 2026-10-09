@@ -164,14 +164,14 @@ struct OverviewView: View {
                     }
                     .buttonStyle(.glass).disabled(model.isRefreshing)
                     .glassEffectID("refresh", in: glassNamespace)
-                    if model.profile.showServiceLinks { Button {
+                    if !model.profile.dashboardLinks.isEmpty { Button {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { showQuickLinks.toggle() }
                     } label: {
                         Label("Dashboards", systemImage: showQuickLinks ? "minus" : "plus").padding(6)
                     }
                     .buttonStyle(.glass).glassEffectID("links", in: glassNamespace) }
-                    if showQuickLinks, model.profile.showServiceLinks, let grafana = ServiceLinks.url(host: model.host, port: 3000) {
-                        Link(destination: grafana) { Label("Grafana", systemImage: "chart.bar").padding(12) }
+                    if showQuickLinks, let shortcut = model.profile.dashboardLinks.first, let destination = shortcut.url {
+                        Link(destination: destination) { Label(shortcut.title, systemImage: "arrow.up.right").padding(12) }
                             .glassEffect(model.glass.interactive(), in: .capsule)
                             .glassEffectID("grafana", in: glassNamespace)
                             .glassEffectTransition(.matchedGeometry)
@@ -242,20 +242,20 @@ struct ServicesView: View {
                 PageIntro(eyebrow: "Behind the scenes", title: "Services",
                           subtitle: "Scrape health and container observations from the selected host’s monitoring stack.")
                 ConnectionBanner(model: model)
-                if model.profile.showServiceLinks { Panel {
+                if !model.profile.dashboardLinks.isEmpty { Panel {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Open a dashboard").font(.headline)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 170))], alignment: .leading, spacing: 12) {
-                            ForEach(ServiceLinks.destinations, id: \.0) { destination in
-                                if let url = ServiceLinks.url(host: model.host, port: destination.1, path: destination.2) {
+                            ForEach(model.profile.dashboardLinks) { destination in
+                                if let url = destination.url {
                                     Link(destination: url) {
-                                        Label(destination.0, systemImage: "arrow.up.right")
+                                        Label(destination.title, systemImage: "arrow.up.right")
                                             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                                     }.buttonStyle(.glass)
                                 }
                             }
                         }
-                        Text("Quick links use the selected host’s configured address. A link is not a health check.")
+                        Text("Quick links open the configured dashboards. A link is not a health check.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -398,6 +398,16 @@ struct HostEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
 
+    private func linkText(_ index: Int, keyPath: WritableKeyPath<DashboardLink, String>) -> Binding<String> {
+        Binding(get: {
+            guard let links = profile.customLinks, links.indices.contains(index) else { return "" }
+            return links[index][keyPath: keyPath]
+        }, set: { value in
+            guard let links = profile.customLinks, links.indices.contains(index) else { return }
+            profile.customLinks?[index][keyPath: keyPath] = value
+        })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(profile.name.isEmpty ? "Add a host" : "Edit host").font(.title2.weight(.semibold))
@@ -421,6 +431,19 @@ struct HostEditor: View {
                 }
                 Section("Services") {
                     Toggle("Show all targets on this Prometheus server", isOn: $profile.showAllTargets)
+                    ForEach(Array((profile.customLinks ?? []).indices), id: \.self) { index in
+                        HStack {
+                            TextField("Title", text: linkText(index, keyPath: \.title))
+                            TextField("URL", text: linkText(index, keyPath: \.address))
+                            Button("Remove link", systemImage: "minus.circle", role: .destructive) {
+                                profile.customLinks?.remove(at: index)
+                            }.labelStyle(.iconOnly)
+                        }
+                    }
+                    Button("Add dashboard link", systemImage: "plus") {
+                        if profile.customLinks == nil { profile.customLinks = [] }
+                        profile.customLinks?.append(DashboardLink(title: "", address: ""))
+                    }
                     Toggle("Use Heimdal service shortcuts", isOn: $profile.showServiceLinks)
                     if profile.showServiceLinks {
                         TextField("Dashboard host", text: $profile.linkHost, prompt: Text("Defaults to Prometheus host"))
