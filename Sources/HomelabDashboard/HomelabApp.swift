@@ -15,6 +15,7 @@ struct HomelabApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandMenu("Monitor") {
+                Button("Fleet") { model.page = .fleet }.keyboardShortcut("0")
                 Button("Overview") { model.page = .overview }.keyboardShortcut("1")
                 Button("Services") { model.page = .services }.keyboardShortcut("2")
                 Divider()
@@ -47,13 +48,13 @@ struct ContentView: View {
         NavigationSplitView(columnVisibility: $visibility) {
             List(selection: $model.page) {
                 Section("Navigate") {
-                    ForEach([Page.overview, .services]) { page in
+                    ForEach([Page.fleet, .overview, .services]) { page in
                         Label(page.rawValue, systemImage: page.symbol).tag(page)
                     }
                 }
                 Section("Hosts") {
                     ForEach(model.monitors, id: \.profile.id) { monitor in
-                        Button { model.select(monitor.profile.id) } label: {
+                        Button { model.select(monitor.profile.id); if model.page == .fleet { model.page = .overview } } label: {
                             HStack {
                                 Circle().fill(monitor.health.color).frame(width: 7, height: 7)
                                 Text(monitor.profile.name)
@@ -79,6 +80,7 @@ struct ContentView: View {
         } detail: {
             Group {
                 switch model.page {
+                case .fleet: FleetView(model: model)
                 case .overview: OverviewView(model: model.selected).id(model.selectedID)
                 case .services: ServicesView(model: model.selected).id(model.selectedID)
                 case .settings:
@@ -169,7 +171,7 @@ struct TrayView: View {
                         .font(.caption).foregroundStyle(monitor.health.color)
                 }
             }
-            ForEach([Page.overview, .services]) { page in
+            ForEach([Page.fleet, .overview, .services]) { page in
                 Button {
                     model.page = page; openWindow(id: "main"); NSApp.activate()
                 } label: {

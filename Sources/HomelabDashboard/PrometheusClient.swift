@@ -215,6 +215,26 @@ struct PrometheusClient: Sendable {
         let result: TargetResponse = try await request("api/v1/targets")
         return result.activeTargets.sorted { $0.id < $1.id }
     }
+    func diskHistory(instance: String, now: Date, job: String) async throws -> [HistoryPoint] {
+        let expression = MetricsQueries.expressions(instance: instance, job: job).first { $0.0 == "disk" }!.1
+        let result: QueryResult = try await request("api/v1/query_range", parameters: [
+            "query": MetricsQueries.tagged(expression, "disk"),
+            "start": String(now.addingTimeInterval(-7 * 86400).timeIntervalSince1970),
+            "end": String(now.timeIntervalSince1970), "step": "1800s", "timeout": "8s"
+        ])
+        guard result.resultType == "matrix", result.result.count <= 1 else { throw MonitorError.unexpectedResult }
+        return result.result.flatMap { ($0.values ?? []).compactMap { sample in
+            sample.value.map { HistoryPoint(metric: "disk", date: Date(timeIntervalSince1970: sample.timestamp), value: $0) }
+        } }
+    }
+    func piHole(job: String, instance: String) async throws -> PiHoleMetrics {
+        let selector = "job=\(MetricsQueries.quote(job)),instance=\(MetricsQueries.quote(instance))"
+        let expressions = [("queries", "pihole_dns_queries_today"), ("blocked", "pihole_ads_blocked_today"),
+                           ("blocked_percent", "pihole_ads_percentage_today"), ("blocking", "pihole_status")]
+        let query = expressions.map { MetricsQueries.tagged("\($0.1){\(selector)}", $0.0) }.joined(separator: " or ")
+        return try PiHoleMetrics.decode(await self.query(query))
+    }
+
     func history(instance: String, now: Date, job: String = "node-exporter") async throws -> [HistoryPoint] {
         let result: QueryResult = try await request("api/v1/query_range", parameters: [
             "query": MetricsQueries.history(instance: instance, job: job),

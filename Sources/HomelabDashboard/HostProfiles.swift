@@ -21,6 +21,8 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
     var showServiceLinks = false
     var showAllTargets = false
     var customLinks: [DashboardLink]?
+    var piHoleJob: String?
+    var piHoleInstance: String?
 
     static var heimdal: Self {
         Self(name: "Heimdal", endpoint: "http://100.110.136.4:9091", nodeInstance: "node-exporter:9100",
@@ -39,7 +41,8 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
     static var piHole: Self {
         Self(name: "Pi-hole", endpoint: "http://100.75.249.92:9091", nodeInstance: "node-exporter:9100",
              containerInstance: "10.0.0.198:8080", showAllTargets: true,
-             customLinks: [DashboardLink(title: "Pi-hole Admin", address: "http://100.75.249.92/admin/")])
+             customLinks: [DashboardLink(title: "Pi-hole Admin", address: "http://100.75.249.92/admin/")],
+             piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617")
     }
     var dashboardLinks: [DashboardLink] {
         if let customLinks, !customLinks.isEmpty { return customLinks }
@@ -69,6 +72,9 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
                 throw ProfileError.invalidLinkHost
             }
         }
+        copy.piHoleJob = piHoleJob?.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.piHoleInstance = piHoleInstance?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (copy.piHoleJob?.isEmpty == false) != (copy.piHoleInstance?.isEmpty == false) { throw ProfileError.requiredFields }
         if let links = copy.customLinks {
             copy.customLinks = try links.map { link in
                 let title = link.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,7 +99,8 @@ enum ProfileError: LocalizedError {
 
 @MainActor @Observable
 final class AppModel {
-    var page: Page = .overview
+    var page: Page = .fleet
+    let notifications: AlertNotifications
     private(set) var monitors: [HostMonitor]
     var selectedID: UUID { didSet { defaults.set(selectedID.uuidString, forKey: "selectedHostID") } }
     @ObservationIgnored private let defaults: UserDefaults
@@ -142,6 +149,7 @@ final class AppModel {
 
     init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true) {
         self.defaults = defaults; self.session = session; autoStart = startImmediately
+        notifications = AlertNotifications(defaults: defaults)
         let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
         var seen: Set<UUID> = []
         var profiles = (saved ?? []).compactMap { try? $0.validated() }.filter { seen.insert($0.id).inserted }
@@ -159,9 +167,16 @@ final class AppModel {
             }
             defaults.set(1, forKey: "builtInHostsVersion")
         }
+        if seedBuiltIns && defaults.integer(forKey: "piHoleProfilesVersion") < 1 {
+            for index in profiles.indices where profiles[index].endpoint == HostProfile.piHole.endpoint && profiles[index].nodeJob == HostProfile.piHole.nodeJob && profiles[index].nodeInstance == HostProfile.piHole.nodeInstance && profiles[index].piHoleJob == nil {
+                profiles[index].piHoleJob = "pihole"; profiles[index].piHoleInstance = "pihole-exporter:9617"
+            }
+            defaults.set(1, forKey: "piHoleProfilesVersion")
+        }
         monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
         selectedID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
+        for monitor in monitors { wireNotifications(monitor) }
         persist()
     }
     func select(_ id: UUID) {
@@ -171,6 +186,7 @@ final class AppModel {
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
         let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session)
+        wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {
             monitors[index].stopPolling()
             monitors[index] = monitor
@@ -186,7 +202,19 @@ final class AppModel {
         if selectedID == id { selectedID = monitors[0].profile.id }
         persist()
     }
-    func refresh() async { await selected.refresh() }
+    func refresh() async {
+        if page == .fleet {
+            await withTaskGroup(of: Void.self) { group in
+                for monitor in monitors { group.addTask { await monitor.refresh() } }
+            }
+        } else { await selected.refresh() }
+    }
+    private func wireNotifications(_ monitor: HostMonitor) {
+        monitor.onAlertChanges = { [weak self, weak monitor] changes in
+            guard let self, let monitor else { return }
+            Task { await self.notifications.send(host: monitor.profile.name, changes: changes) }
+        }
+    }
     func stopPolling() { for monitor in monitors { monitor.stopPolling() } }
     private func persist() {
         defaults.set(try? JSONEncoder().encode(monitors.map(\.profile)), forKey: "hostProfiles")

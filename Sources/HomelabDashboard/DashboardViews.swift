@@ -109,14 +109,16 @@ struct OverviewView: View {
                         }
                     }
                 }
+                DiskTrendView(model: model)
+                if model.piHoleConfigured { PiHoleStatsView(model: model) }
                 Panel {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Attention").font(.headline)
                         if model.alerts.isEmpty {
                             Label("No active alerts", systemImage: "checkmark.circle").foregroundStyle(.green)
                         } else {
-                            ForEach(model.alerts, id: \.self) { alert in
-                                Label(alert, systemImage: "exclamationmark.circle").font(.subheadline)
+                            ForEach(model.activeAlerts) { alert in
+                                Label("\(alert.kind.rawValue) · \(alert.message)", systemImage: "exclamationmark.circle").font(.subheadline)
                                     .foregroundStyle(model.health == .waiting ? Color.secondary : Color.orange)
                             }
                         }
@@ -368,6 +370,15 @@ struct PreferencesView: View {
                     Slider(value: $model.diskThreshold, in: 50...99, step: 1) {
                         Text("Disk alert at \(Int(model.diskThreshold))%")
                     }
+                    HStack {
+                        Toggle("Notify on alert changes", isOn: Binding(get: { model.notifications.enabled }, set: { enabled in
+                            if enabled { Task { await model.notifications.requestPermission() } } else { model.notifications.enabled = false }
+                        }))
+                        Button("Allow notifications") { Task { await model.notifications.requestPermission() } }
+                    }
+                    Text(model.notifications.status).font(.caption).foregroundStyle(.secondary)
+                    Text("CPU and memory alert at 90%; resource alerts clear 2 points below their threshold. Notifications report new and resolved alerts, without repeating changing readings.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("Alerts appear in the window and menu bar. Polling continues while the app is running, including when its main window is closed.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -382,7 +393,12 @@ struct PreferencesView: View {
                     Toggle("Show menu bar tray", isOn: $model.showTray)
                 }
             }
-            .formStyle(.grouped).scrollDisabled(true).frame(height: 375)
+            .formStyle(.grouped).scrollDisabled(true).frame(height: 475)
+            HStack {
+                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Link("Releases & updates", destination: URL(string: "https://github.com/buluma/homelab-dashboard/releases/latest")!)
+            }
             Label("Native Liquid Glass · Swift 6 · Read-only monitoring", systemImage: "server.rack")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -428,6 +444,11 @@ struct HostEditor: View {
                     TextField("Job", text: $profile.containerJob)
                     TextField("Instance", text: $profile.containerInstance)
                     Text("Leave the instance empty for a host without cAdvisor.").font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Pi-hole statistics (optional)") {
+                    TextField("Pi-hole exporter job", text: Binding(get: { profile.piHoleJob ?? "" }, set: { profile.piHoleJob = $0 }))
+                    TextField("Pi-hole exporter instance", text: Binding(get: { profile.piHoleInstance ?? "" }, set: { profile.piHoleInstance = $0 }))
+                    Text("Aggregate exporter metrics. Leave both blank to disable.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Services") {
                     Toggle("Show all targets on this Prometheus server", isOn: $profile.showAllTargets)

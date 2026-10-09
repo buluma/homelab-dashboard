@@ -10,7 +10,8 @@ private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let path = request.url!.path
+        let expression = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "query" }?.value ?? ""
+        let path = request.url!.path + (expression.contains("pihole_dns_queries_today") ? "/pihole" : "")
         let result = Self.responses.withLock { $0[(request.url!.host ?? "") + path] ?? $0[path] } ?? Response(status: 503, data: Data())
         let response = HTTPURLResponse(url: request.url!, statusCode: result.status, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
@@ -235,6 +236,91 @@ struct MonitoringTests {
         #expect(reloaded.selectedID == original.id)
     }
 
+    @Test func alertsUseStableIdentityAndSuppressBaselineNotifications() {
+        var tracker = AlertTracker()
+        let first = MonitorAlert(id: "disk", kind: .resource, message: "84% used")
+        let baseline = tracker.update([first])
+        #expect(baseline.isBaseline)
+        #expect(baseline.raised.count == 1)
+        let drift = tracker.update([MonitorAlert(id: "disk", kind: .resource, message: "85% used")])
+        #expect(drift.isEmpty)
+        let scrape = MonitorAlert(id: "scrape-one", kind: .scrape, message: "Scrape down")
+        let change = tracker.update([first, scrape])
+        #expect(!change.isBaseline)
+        #expect(change.raised.map(\.id) == ["scrape-one"])
+        #expect(tracker.update([]).resolved.count == 2)
+        #expect(tracker.update([]).isEmpty)
+    }
+
+    @Test func diskTrendHandlesGrowthRecoveryAndShortHistory() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let growing = (0...4).map { HistoryPoint(metric: "disk", date: start.addingTimeInterval(Double($0) * 21600), value: 60 + Double($0) * 5) }
+        let trend = DiskTrend.calculate(growing, capacity: 1000, available: 200)
+        #expect(trend.change == 20)
+        #expect(abs((trend.bytesPerDay ?? 0) - 200) < 0.01)
+        #expect(abs((trend.daysUntilFull ?? 0) - 1) < 0.01)
+        let declining = growing.map { HistoryPoint(metric: "disk", date: $0.date, value: 100 - $0.value) }
+        #expect(DiskTrend.calculate(declining, capacity: 1000, available: 200).daysUntilFull == nil)
+        let short = (0...2).map { HistoryPoint(metric: "disk", date: start.addingTimeInterval(Double($0) * 60), value: 80) }
+        #expect(DiskTrend.calculate(short, capacity: 1000, available: 200).change == nil)
+        #expect(DiskTrend.calculate(growing, capacity: nil, available: nil).bytesPerDay == nil)
+    }
+
+    @Test func piHoleDecodingMissingStatusAndAmbiguousInstances() throws {
+        let stats = try PiHoleMetrics.decode(decode(#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"dashboard_metric":"queries"},"value":[123,"12345"]},{"metric":{"dashboard_metric":"blocked"},"value":[123,"1000"]},{"metric":{"dashboard_metric":"blocked_percent"},"value":[123,"8.1"]},{"metric":{"dashboard_metric":"blocking"},"value":[123,"1"]}]}}"#))
+        #expect(stats.isComplete)
+        #expect(stats.blocking == true)
+        #expect(stats.queries == 12345)
+        #expect(try !PiHoleMetrics.decode([]).isComplete)
+        let duplicate = try decode(#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"dashboard_metric":"queries"},"value":[123,"1"]},{"metric":{"dashboard_metric":"queries"},"value":[123,"2"]}]}}"#)
+        #expect(throws: MonitorError.self) { try PiHoleMetrics.decode(duplicate) }
+    }
+
+    @MainActor @Test func resourceHysteresisAndPiHoleFailureDoNotLoseHostSnapshot() async throws {
+        let suite = "HomelabAlerts-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let targets = Data("""
+        {"status":"success","data":{"activeTargets":[
+        {"labels":{"job":"node-exporter","instance":"node-exporter:9100"},"health":"up","lastScrape":"\(timestamp)","scrapeInterval":"15s","lastScrapeDuration":0.01},
+        {"labels":{"job":"pihole","instance":"pihole-exporter:9617"},"health":"up","lastScrape":"\(timestamp)","scrapeInterval":"15s","lastScrapeDuration":0.01}
+        ]}}
+        """.utf8)
+        func hostData(_ disk: Double) -> Data {
+            Data("""
+            {"status":"success","data":{"resultType":"vector","result":[
+            {"metric":{"dashboard_metric":"cpu"},"value":[123,"10"]},
+            {"metric":{"dashboard_metric":"memory"},"value":[123,"20"]},
+            {"metric":{"dashboard_metric":"disk"},"value":[123,"\(disk)"]}]}}
+            """.utf8)
+        }
+        FixtureProtocol.responses.withLock { $0 = ["/api/v1/query": .init(status: 200, data: hostData(84)), "/api/v1/targets": .init(status: 200, data: targets)] }
+        var profile = HostProfile.piHole
+        profile.containerInstance = ""
+        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: false, session: session)
+        await monitor.refresh()
+        #expect(monitor.nodeIsFresh)
+        #expect(monitor.piHoleError != nil)
+        #expect(monitor.error == nil)
+        #expect(monitor.activeAlerts.contains { $0.id == "resource-disk" })
+        let eventCount = monitor.activity.count
+        FixtureProtocol.responses.withLock { $0["/api/v1/query"] = .init(status: 200, data: hostData(85)) }
+        await monitor.refresh()
+        #expect(monitor.activity.count == eventCount)
+        FixtureProtocol.responses.withLock { $0["/api/v1/query"] = .init(status: 200, data: hostData(79)) }
+        await monitor.refresh()
+        #expect(monitor.activeAlerts.contains { $0.id == "resource-disk" })
+        FixtureProtocol.responses.withLock { $0["/api/v1/query"] = .init(status: 200, data: hostData(77)) }
+        await monitor.refresh()
+        #expect(!monitor.activeAlerts.contains { $0.id == "resource-disk" })
+        #expect(monitor.activeAlerts.contains { $0.kind == .monitoring })
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1" || ProcessInfo.processInfo.environment["HEIMDAL_LIVE_TEST"] == "1"))
     func livePrometheusSmoke() async throws {
         for profile in [HostProfile.heimdal, .controller, .piHole] {
@@ -249,6 +335,13 @@ struct MonitoringTests {
             #expect(!MetricsQueries.decodeContainers(containers).isEmpty)
             let history = try await client.history(instance: profile.nodeInstance, now: Date(), job: profile.nodeJob)
             #expect(!history.isEmpty)
+            let disk = try await client.diskHistory(instance: profile.nodeInstance, now: Date(), job: profile.nodeJob)
+            #expect(!disk.isEmpty)
+            if let job = profile.piHoleJob, let instance = profile.piHoleInstance {
+                let stats = try await client.piHole(job: job, instance: instance)
+                #expect(stats.isComplete)
+                #expect((stats.queries ?? 0) > 0)
+            }
         }
     }
 }

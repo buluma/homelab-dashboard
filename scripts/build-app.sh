@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration="${1:-debug}"
+version="$(cat VERSION)"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "Invalid VERSION" >&2; exit 1; fi
 case "$configuration" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >&2; exit 1 ;; esac
 swift build -c "$configuration"
 binary_dir="$(swift build -c "$configuration" --show-bin-path)"
@@ -41,5 +43,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </dict></plist>
 PLIST
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
+# Ad-hoc signing allows execution on Apple silicon; there is no Developer ID or notarization.
 codesign --force --sign - "$app"
 echo "Built: $app"

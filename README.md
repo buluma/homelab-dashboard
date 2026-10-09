@@ -1,6 +1,6 @@
 # Homelab Dashboard
 
-A native Swift 6 macOS homelab dashboard with a collapsible sidebar, Overview and Services sections, Settings, and a health panel in the menu bar. Built with SwiftUI and Apple's native Liquid Glass. No third-party dependencies.
+A native Swift 6 macOS homelab dashboard with a collapsible sidebar, Fleet, Overview and Services sections, Settings, and a health panel in the menu bar. Built with SwiftUI and Apple's native Liquid Glass. No third-party dependencies.
 
 Developed from the [Liquid Glass demo](https://github.com/buluma/liquid-glass), which remains a separate, minimal UI example.
 
@@ -13,7 +13,7 @@ Requires macOS 26 or newer and Xcode 26 or newer with its command-line tools sel
 open "dist/Homelab Dashboard.app"
 ```
 
-For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` in Xcode to edit and run the HomelabDashboard executable scheme. The script produces an ad-hoc signed local app bundle; distribution requires Developer ID signing and notarization.
+For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` in Xcode to edit and run the HomelabDashboard executable scheme. The script produces an ad-hoc signed app bundle. Releases are distributed without Developer ID signing or notarization, as requested; the ad-hoc signature permits execution on Apple silicon.
 
 ## Hosts & connection
 
@@ -41,12 +41,16 @@ The app only reads the Prometheus API; no server agent, SSH credentials, or Dock
 
 ## Features
 
+- **Fleet:** all hosts on one page, with CPU/memory/disk readings, explicit freshness, categorized alerts, and a shortcut to each host. Fleet Refresh refreshes all hosts concurrently.
+- **Pi-hole:** query totals, blocked queries and percentage, plus API-reported blocking status from the `pihole` exporter. Missing or stale statistics stay unknown and do not imply DNS is down. Configure exact Pi-hole exporter job/instance labels in the host editor; the existing Pi-hole profile is migrated once.
+- **Disk trends:** seven days of retained root-disk history, an alert threshold line, growth/recovery rate, and approximate time to capacity. At least one hour and three samples are required for estimates. History refreshes every ten minutes and never replaces current readings after a failed history request.
+
 - **Overview:** CPU, memory, root disk, network rates, uptime, one hour of CPU/memory history, active alerts, and connection/alert changes during this app session.
 - **Services:** Prometheus target scrape health, cAdvisor container observations with CPU/memory usage, search, and quick links to Grafana, Portainer, Immich, Rollcall, TGDL, Redmine Dashboard, and Ollama Web UI.
-- **Settings:** add/edit/remove host profiles and exporter selectors, polling every 15–120 seconds, disk warning threshold, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Profiles, selected host, and global display/update preferences are saved locally using UserDefaults.
+- **Settings:** add/edit/remove host profiles and exporter selectors, polling every 15–120 seconds, disk warning threshold, optional change notifications, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Profiles, selected host, and global display/update preferences are saved locally using UserDefaults.
 - **Menu bar:** fleet health, individual host status, selected-host metrics and alerts, navigation, refresh, Settings, and Quit. Polling continues when the main window is closed.
 - **Native controls:** sidebar collapse, glass buttons, and an animated Grafana link revealed by the Dashboards button. The animation respects Reduce Motion; SwiftUI handles the material's accessibility behavior.
-- **Keyboard:** ⌘1 Overview, ⌘2 Services, ⌘R refresh, ⌘, Settings.
+- **Keyboard:** ⌘0 Fleet, ⌘1 Overview, ⌘2 Services, ⌘R refresh, ⌘, Settings.
 
 ## What health means
 
@@ -56,7 +60,9 @@ CPU and network rates use five-minute averages. Network rates sum interfaces exc
 
 After a failed refresh the app retains the last snapshot and marks it unavailable. Missing metrics render as `—`; stale targets render as Unknown. No successful snapshot is reported as healthy when the configured host or container exporter is unavailable. History refreshes every two minutes, separately from current readings. Activity is kept in memory for this session (up to 50 events); the chart's history comes from Prometheus.
 
-This version displays alerts in the app and tray. It does not send system notifications or restart services. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
+Alerts are categorized as Connection, Monitoring, Scrape, Resource, or DNS. CPU and memory alert at 90%; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
+
+System notifications are off by default. Enable them in Settings and allow the macOS permission prompt. New and resolved alerts then produce one notification per host change batch; unchanged alerts are quiet. Failed delivery/denied permission is shown in Settings. Notifications from the bare Swift executable are disabled; use the built app bundle. The app never restarts services. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
 
 ## Validate
 
@@ -67,3 +73,13 @@ HOMELAB_LIVE_TEST=1 swift test
 ```
 
 Tests cover profile migration/persistence, host isolation, shared-server exporter scoping, unselected-host failures in fleet status, decoding, non-finite samples, ambiguous hosts, container resource joins, stale target status, endpoint validation, API errors, and retaining a snapshot after an HTTP failure while marking it unavailable.
+
+## Unsigned releases and updates
+
+`VERSION` is the source of bundle/release version metadata. `./scripts/package-release.sh` builds an optimized bundle, checks the icon and signature, and produces `dist/releases/Homelab-Dashboard-<version>-macos-<architecture>.zip` plus its SHA-256 checksum. The build workflow tests and packages both Apple silicon and Intel on macOS 26. A `v<VERSION>` tag publishes both ZIPs and checksums to GitHub Releases after both builds pass; mismatched tags fail.
+
+Extract the matching ZIP and drag the app into Applications. These releases have no Developer ID signature or notarization (only an ad-hoc signature). Downloaded builds may require allowing the app in macOS Privacy & Security. Use Settings → Releases & updates to check and install a newer release manually. Automatic installation is not included. Repository visibility remains private; downloads require your GitHub access.
+
+## Pi-hole exporter repair
+
+The Pi-hole host had a commented-out exporter service targeting a retired LAN address. Its Compose file was backed up and only `pihole-exporter` was restored, pinned to `ekofr/pihole-exporter:v1.2.0`, pointed at the existing Pi-hole API, and attached to the existing Compose network. No exporter port was published; the existing Prometheus target `pihole-exporter:9617` now scrapes internally. Pi-hole and DNS were not restarted. The app reads aggregate Prometheus metrics and does not collect domain or client histories.

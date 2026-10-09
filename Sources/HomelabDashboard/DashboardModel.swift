@@ -3,10 +3,11 @@ import Observation
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Overview", services = "Services", settings = "Settings"
+    case fleet = "Fleet", overview = "Overview", services = "Services", settings = "Settings"
     var id: Self { self }
     var symbol: String {
         switch self {
+        case .fleet: "square.grid.3x2"
         case .overview: "square.grid.2x2"
         case .services: "server.rack"
         case .settings: "gearshape"
@@ -69,6 +70,13 @@ final class HostMonitor {
     private(set) var targets: [MonitoredTarget] = []
     private(set) var containers: [ContainerObservation] = []
     private(set) var history: [HistoryPoint] = []
+    private(set) var diskHistory: [HistoryPoint] = []
+    private(set) var diskHistoryError: String?
+    private(set) var piHoleMetrics = PiHoleMetrics()
+    private(set) var piHoleError: String?
+    private(set) var piHoleUpdated: Date?
+    private(set) var activeAlerts: [MonitorAlert] = []
+    @ObservationIgnored var onAlertChanges: ((AlertChanges) -> Void)?
     private(set) var activity: [ActivityEvent] = []
     private(set) var lastUpdated: Date?
     private(set) var error: String?
@@ -82,7 +90,11 @@ final class HostMonitor {
     @ObservationIgnored private var clockTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var historyFetched: Date?
-    @ObservationIgnored private var previousAlerts: Set<String> = []
+    @ObservationIgnored private var alertTracker = AlertTracker()
+    @ObservationIgnored private var diskHistoryFetched: Date?
+    @ObservationIgnored private var connectionFailure = false
+    @ObservationIgnored private var resourceActive: Set<String> = []
+    @ObservationIgnored private var lastLiveAlerts: [MonitorAlert] = []
 
     var colorScheme: ColorScheme? {
         appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
@@ -100,26 +112,71 @@ final class HostMonitor {
     }
     var upCount: Int { targets.filter { $0.state(at: now) == .up }.count }
     var observedCount: Int { containers.filter { $0.isRecent(at: now) }.count }
+    var piHoleConfigured: Bool { profile.piHoleJob?.isEmpty == false && profile.piHoleInstance?.isEmpty == false }
+    var piHoleIsFresh: Bool {
+        guard !isStale, piHoleError == nil, let date = piHoleUpdated else { return false }
+        return now.timeIntervalSince(date) < max(90, interval * 3) && targets.contains {
+            $0.job == profile.piHoleJob && $0.instance == profile.piHoleInstance && $0.state(at: now) == .up
+        }
+    }
+    var diskTrend: DiskTrend { .calculate(diskHistory, capacity: metrics.diskTotal, available: metrics.diskAvailable) }
     var alerts: [String] {
-        if let error { return [error] }
-        guard lastUpdated != nil else { return ["Waiting for the first snapshot."] }
-        if isStale { return ["Metrics are stale. Check the tailnet connection."] }
-        var messages: [String] = []
-        if let disk = metrics.diskPercent, nodeIsFresh, disk >= diskThreshold {
-            messages.append("Root disk is \(Int(disk.rounded()))% used (threshold \(Int(diskThreshold))%).")
+        if lastUpdated == nil && error == nil { return ["Waiting for the first snapshot."] }
+        return activeAlerts.map(\.message)
+    }
+    private func evaluateAlerts() {
+        guard lastUpdated != nil || error != nil else { return }
+        var result: [MonitorAlert] = []
+        func add(_ id: String, _ kind: MonitorAlert.Kind, _ message: String) {
+            result.append(MonitorAlert(id: id, kind: kind, message: message))
         }
-        for target in targets where target.state(at: now) != .up {
-            messages.append("\(ServiceLinks.title(for: target.job)): scrape \(target.state(at: now).rawValue.lowercased()).")
+        if let error {
+            add(connectionFailure ? "connection" : "monitoring", connectionFailure ? .connection : .monitoring, error)
+        } else if isStale {
+            add("stale", .monitoring, "Metrics are stale. Check the monitoring connection.")
+        } else {
+            for (key, value, threshold, title) in [("disk", metrics.diskPercent, diskThreshold, "Root disk"),
+                                                     ("cpu", metrics.cpu, 90.0, "CPU"),
+                                                     ("memory", metrics.memoryPercent, 90.0, "Memory")] {
+                guard nodeIsFresh, let value else { continue }
+                let trigger = resourceActive.contains(key) ? threshold - 2 : threshold
+                if value >= trigger {
+                    resourceActive.insert(key)
+                    add("resource-" + key, .resource, "\(title) is \(Int(value.rounded()))% used (threshold \(Int(threshold))%).")
+                } else { resourceActive.remove(key) }
+            }
+            for target in targets where target.state(at: now) != .up {
+                add("scrape-" + target.id, .scrape, "\(ServiceLinks.title(for: target.job)): scrape \(target.state(at: now).rawValue.lowercased()).")
+            }
+            if targets.isEmpty { add("no-targets", .monitoring, profile.showAllTargets ? "Prometheus has no active scrape targets." : "No scrape targets match this host profile.") }
+            if !nodeIsFresh { add("node-missing", .monitoring, "Selected host metrics are unavailable or stale.") }
+            if metrics.cpu == nil || metrics.memoryPercent == nil || metrics.diskPercent == nil {
+                add("metrics-missing", .monitoring, "Some host metrics are missing. Check the node instance.")
+            }
+            if !profile.containerInstance.isEmpty && !containerIsFresh { add("containers-missing", .monitoring, "Container observations are unavailable or stale.") }
+            if piHoleConfigured {
+                if !piHoleIsFresh { add("pihole-missing", .monitoring, piHoleError ?? "Pi-hole statistics are unavailable or stale; DNS health is unknown.") }
+                else if piHoleMetrics.blocking == false { add("pihole-blocking", .dns, "Pi-hole reports DNS blocking disabled.") }
+            }
         }
-        if targets.isEmpty { messages.append(profile.showAllTargets ? "Prometheus has no active scrape targets." : "No scrape targets match this host profile.") }
-        if !nodeIsFresh { messages.append("Selected host metrics are unavailable or stale.") }
-        if metrics.cpu == nil || metrics.memoryPercent == nil || metrics.diskPercent == nil {
-            messages.append("Some host metrics are missing. Check the node instance.")
+        // An outage cannot prove that a resource or scrape alert has recovered.
+        let retained = lastLiveAlerts.filter { alert in
+            guard !result.contains(where: { $0.id == alert.id }) else { return false }
+            if error != nil || isStale { return !["connection", "monitoring", "stale"].contains(alert.id) }
+            if alert.kind == .dns { return !piHoleIsFresh }
+            if alert.kind == .resource {
+                let value = alert.id == "resource-disk" ? metrics.diskPercent : alert.id == "resource-cpu" ? metrics.cpu : metrics.memoryPercent
+                return !nodeIsFresh || value == nil
+            }
+            return false
         }
-        if !profile.containerInstance.isEmpty && !containerIsFresh {
-            messages.append("Container observations are unavailable or stale.")
-        }
-        return messages
+        let tracked = result + retained
+        lastLiveAlerts = tracked
+        activeAlerts = result
+        let changes = alertTracker.update(tracked)
+        for alert in changes.resolved { record("Resolved: \(alert.message)") }
+        for alert in changes.raised { record("\(alert.kind.rawValue): \(alert.message)", warning: true) }
+        if !changes.isEmpty { onAlertChanges?(changes) }
     }
     var health: HealthLevel {
         if error != nil || (lastUpdated != nil && isStale) { return .offline }
@@ -156,6 +213,7 @@ final class HostMonitor {
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.now = Date()
+                if self?.isRefreshing == false { self?.evaluateAlerts() }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
@@ -193,15 +251,35 @@ final class HostMonitor {
             let recovered = error != nil
             let first = lastUpdated == nil
             metrics = newMetrics
-            targets = newTargets.filter { profile.showAllTargets || ($0.job == profile.nodeJob && $0.instance == profile.nodeInstance) || (!profile.containerInstance.isEmpty && $0.job == profile.containerJob && $0.instance == profile.containerInstance) }
+            targets = newTargets.filter { profile.showAllTargets || ($0.job == profile.nodeJob && $0.instance == profile.nodeInstance) || ($0.job == profile.piHoleJob && $0.instance == profile.piHoleInstance) || (!profile.containerInstance.isEmpty && $0.job == profile.containerJob && $0.instance == profile.containerInstance) }
             containers = MetricsQueries.decodeContainers(containerSeries)
             now = Date(); lastUpdated = now; error = nil
             if first { record("Connected to \(profile.name) monitoring.") }
             if recovered { record("Connection restored.") }
-            let newAlerts = Set(alerts)
-            for message in newAlerts.subtracting(previousAlerts).sorted() { record(message, warning: true) }
-            for message in previousAlerts.subtracting(newAlerts).sorted() { record("Resolved: \(message)") }
-            previousAlerts = newAlerts
+            if piHoleConfigured {
+                do {
+                    let stats = try await client.piHole(job: profile.piHoleJob!, instance: profile.piHoleInstance!)
+                    try Task.checkCancellation()
+                    guard revision == generation else { return }
+                    piHoleMetrics = stats; piHoleUpdated = Date()
+                    piHoleError = stats.isComplete ? nil : "Pi-hole metrics are missing; check its exporter. DNS health is unknown."
+                } catch {
+                    guard !Task.isCancelled, revision == generation else { return }
+                    piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
+                }
+            }
+            evaluateAlerts()
+            if diskHistoryFetched == nil || now.timeIntervalSince(diskHistoryFetched!) >= 600 {
+                do {
+                    let points = try await client.diskHistory(instance: instance, now: now, job: profile.nodeJob)
+                    try Task.checkCancellation()
+                    guard revision == generation else { return }
+                    diskHistory = points; diskHistoryFetched = Date(); diskHistoryError = nil
+                } catch {
+                    guard !Task.isCancelled, revision == generation else { return }
+                    diskHistoryError = "Disk history unavailable. Current disk metrics remain live."
+                }
+            }
 
             if historyFetched == nil || now.timeIntervalSince(historyFetched!) >= 120 {
                 do {
@@ -223,9 +301,10 @@ final class HostMonitor {
                 message = "macOS blocked HTTP for this host. Use HTTPS; HTTP permission is scoped to your tailnet."
             }
             else { message = "Cannot reach Prometheus. Check Tailscale and the endpoint in Settings." }
-            if self.error != message { record(message, warning: true) }
+            connectionFailure = error is URLError
             self.error = message
             now = Date()
+            evaluateAlerts()
         }
     }
     private func record(_ text: String, warning: Bool = false) {
@@ -254,6 +333,10 @@ enum ServiceLinks {
 }
 
 enum DisplayFormat {
+    static func count(_ value: Double?) -> String {
+        guard let value, value.isFinite, value >= 0, value < Double(Int64.max) else { return "—" }
+        return Int64(value).formatted()
+    }
     static func percent(_ value: Double?) -> String {
         value.map { String(format: "%.1f%%", $0) } ?? "—"
     }
