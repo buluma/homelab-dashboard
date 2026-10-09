@@ -103,6 +103,7 @@ struct ContentView: View {
                             .labelStyle(.titleOnly)
                     }
                     .labelStyle(.titleOnly)
+                    .padding(.horizontal, 8)
                     .fixedSize()
                     .accessibilityLabel("Host: \(model.selected.profile.name)")
                     .help("Select a host")
