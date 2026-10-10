@@ -228,14 +228,32 @@ struct MetricCard: View {
 struct ServicesView: View {
     var model: HostMonitor
     @State private var search = ""
+    @State private var pendingRestart: String?
+    @State private var logTarget: LogTarget?
     private var filteredTargets: [MonitoredTarget] {
         model.targets.filter { search.isEmpty || ServiceLinks.title(for: $0.job).localizedCaseInsensitiveContains(search) || $0.instance.localizedCaseInsensitiveContains(search) }
     }
-    private var filteredContainers: [ContainerObservation] {
-        model.containers.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+    private var filteredContainers: [ContainerRow] {
+        ContainerRow.merge(inventory: model.inventory, observed: model.containers)
+            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
     }
     private var containerSourceLive: Bool {
         model.containerIsFresh
+    }
+    // Docker's state wins when known; otherwise fall back to whether cAdvisor saw the container recently.
+    private func stateLabel(_ row: ContainerRow) -> String {
+        if let state = row.state { return state.capitalized }
+        return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true ? "Observed" : "Stale"
+    }
+    private func restartMessage(for name: String) -> String {
+        let stopped = model.inventory.first { $0.name == name }.map { $0.state != "running" } == true
+        let base = stopped ? "This container is not running; restarting starts it."
+                           : "The container stops and starts again. Anything using it may drop connections."
+        return [RestartWarning.message(for: name), base].compactMap { $0 }.joined(separator: " ")
+    }
+    private func stateIsNormal(_ row: ContainerRow) -> Bool {
+        if let running = row.isRunning { return running }
+        return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true
     }
 
     var body: some View {
@@ -297,18 +315,27 @@ struct ServicesView: View {
                         HStack {
                             Text("Containers").font(.headline)
                             Spacer()
-                            Text("\(model.observedCount) recently observed").font(.caption).foregroundStyle(.secondary)
+                            let stopped = model.inventory.filter { $0.state != "running" }.count
+                            Text("\(model.observedCount) recently observed" + (stopped > 0 ? " · \(stopped) stopped" : ""))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
                             .font(.caption).foregroundStyle(.secondary)
                         if filteredContainers.isEmpty {
                             Text(search.isEmpty ? (model.profile.containerInstance.isEmpty ? "Container monitoring is not configured for this host." : "No container observations available.") : "No matching containers.").foregroundStyle(.secondary)
                         }
+                        if let inventoryError = model.inventoryError {
+                            Text("Docker state unavailable, showing cAdvisor only: \(inventoryError)").font(.caption).foregroundStyle(.orange)
+                        }
+                        if let actionError = model.actionError {
+                            Text(actionError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        }
                         HStack {
                             Text("NAME").frame(maxWidth: .infinity, alignment: .leading)
                             Text("CPU").frame(width: 70, alignment: .trailing)
                             Text("MEMORY").frame(width: 95, alignment: .trailing)
                             Text("STATE").frame(width: 80, alignment: .trailing)
+                            if model.docker != nil { Color.clear.frame(width: 150, height: 1) }
                         }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         ForEach(filteredContainers) { container in
                             HStack {
@@ -316,9 +343,20 @@ struct ServicesView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(DisplayFormat.percent(container.cpu)).frame(width: 70, alignment: .trailing)
                                 Text(DisplayFormat.bytes(container.memory)).frame(width: 95, alignment: .trailing)
-                                Text(containerSourceLive && container.isRecent(at: model.now) ? "Observed" : "Stale")
-                                    .foregroundStyle(containerSourceLive && container.isRecent(at: model.now) ? Color.secondary : Color.orange)
+                                Text(stateLabel(container))
+                                    .foregroundStyle(stateIsNormal(container) ? Color.secondary : Color.orange)
+                                    .help(container.status ?? "")
                                     .frame(width: 80, alignment: .trailing)
+                                if model.docker != nil {
+                                    HStack(spacing: 6) {
+                                        Button("Logs", systemImage: "text.alignleft") { logTarget = LogTarget(id: container.name) }
+                                        Button("Restart", systemImage: "arrow.clockwise") { pendingRestart = container.name }
+                                            .disabled(model.restarting.contains(container.name))
+                                            .overlay { if model.restarting.contains(container.name) { ProgressView().controlSize(.small) } }
+                                    }
+                                    .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
+                                    .frame(width: 150, alignment: .trailing)
+                                }
                             }.font(.caption).monospacedDigit()
                             if container.id != filteredContainers.last?.id { Divider() }
                         }
@@ -328,6 +366,26 @@ struct ServicesView: View {
             .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .searchable(text: $search, prompt: "Find a service or container")
+        .task(id: model.profile.id) {
+            // Docker state is fetched over SSH, so only while this page is on screen.
+            while !Task.isCancelled {
+                await model.refreshInventory()
+                do { try await Task.sleep(for: .seconds(max(30, model.interval))) } catch { return }
+            }
+        }
+        .confirmationDialog("Restart \(pendingRestart ?? "") on \(model.profile.name)?",
+                            isPresented: Binding(get: { pendingRestart != nil }, set: { if !$0 { pendingRestart = nil } }),
+                            presenting: pendingRestart) { name in
+            Button("Restart \(name)", role: .destructive) { Task { await model.restartContainer(name) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { name in
+            Text(restartMessage(for: name))
+        }
+        .sheet(item: $logTarget) { target in
+            if let docker = model.docker {
+                ContainerLogView(session: ContainerLogSession(hostName: model.profile.name, container: target.id, docker: docker)) { logTarget = nil }
+            }
+        }
     }
 }
 
@@ -399,7 +457,7 @@ struct PreferencesView: View {
                 Spacer()
                 Link("Releases & updates", destination: URL(string: "https://github.com/buluma/homelab-dashboard/releases/latest")!)
             }
-            Label("Native Liquid Glass · Swift 6 · Read-only monitoring", systemImage: "server.rack")
+            Label("Native Liquid Glass · Swift 6 · Monitoring over Prometheus, optional container logs & restart over SSH", systemImage: "server.rack")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .sheet(item: $editing) { profile in
@@ -450,6 +508,12 @@ struct HostEditor: View {
                     TextField("Pi-hole exporter instance", text: Binding(get: { profile.piHoleInstance ?? "" }, set: { profile.piHoleInstance = $0 }))
                     Text("Aggregate exporter metrics. Leave both blank to disable.").font(.caption).foregroundStyle(.secondary)
                 }
+                Section("Container logs & restart (optional)") {
+                    TextField("SSH target", text: Binding(get: { profile.sshTarget ?? "" }, set: { profile.sshTarget = $0 }),
+                              prompt: Text("pi@100.117.132.92"))
+                    Text("host or user@host for your system ssh. Uses your ~/.ssh config and keys; the app stores no credentials. Leave blank for read-only monitoring.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("Services") {
                     Toggle("Show all targets on this Prometheus server", isOn: $profile.showAllTargets)
                     ForEach(Array((profile.customLinks ?? []).indices), id: \.self) { index in
@@ -485,6 +549,6 @@ struct HostEditor: View {
                 .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 570, height: 690)
+        .padding(24).frame(width: 570, height: 780)
     }
 }

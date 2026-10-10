@@ -37,7 +37,7 @@ New profiles show only their configured node and container scrape targets. Enabl
 
 Controller has links for Grafana, Portainer, Pi-hole Admin, and Uptime Kuma. Pi-hole has its own admin link. Per-host custom dashboard links can be added, edited, and removed in the host editor. Heimdal's application shortcuts are enabled on its profile. Other profiles can opt into these ports and specify a separate dashboard host when using a shared Prometheus server; otherwise the dashboard address defaults to the Prometheus host. These are links, not health probes.
 
-The app only reads the Prometheus API; no server agent, SSH credentials, or Docker privileges are required. HTTP permissions are limited to Tailscale's IPv4/IPv6 ranges and this tailnet's MagicDNS domain (`tailb95e.ts.net`). Use HTTPS outside the tailnet, or add a deliberate host-specific exception in the build script. TLS certificate validation remains enabled. See Apple's [ATS domain exception documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains).
+Monitoring only reads the Prometheus API; no server agent is required. Container logs and restart are optional and need an SSH target on the host profile (see Container logs & restart). HTTP permissions are limited to Tailscale's IPv4/IPv6 ranges and this tailnet's MagicDNS domain (`tailb95e.ts.net`). Use HTTPS outside the tailnet, or add a deliberate host-specific exception in the build script. TLS certificate validation remains enabled. See Apple's [ATS domain exception documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains).
 
 ## Features
 
@@ -46,12 +46,19 @@ The app only reads the Prometheus API; no server agent, SSH credentials, or Dock
 - **Pi-hole:** query totals, blocked queries and percentage, plus API-reported blocking status from the `pihole` exporter. Missing or stale statistics stay unknown and do not imply DNS is down. Configure exact Pi-hole exporter job/instance labels in the host editor; the existing Pi-hole profile is migrated once.
 - **Disk trends:** seven days of retained root-disk history, an alert threshold line, growth/recovery rate, and approximate time to capacity. At least one hour and three samples are required for estimates. History refreshes every ten minutes and never replaces current readings after a failed history request.
 
+- **Container logs & restart:** on hosts with an SSH target, each container row in Services has Logs and Restart buttons. Logs open a live, filterable `docker logs --follow` view of the newest 500 lines (5000 kept in memory), resumable after a dropped connection without repeating lines. Restart runs `docker restart` after a confirmation naming the host and container, with an extra warning for containers whose restart is disruptive (reverse proxies, Pi-hole, Portainer, Vaultwarden, Tailscale, databases; exporters are exempt). A restart that gets no answer within 60 seconds is stopped and reported as timed out; the command may still have run. With an SSH target, Services also lists stopped containers from `docker ps -a` (state shown instead of Observed/Stale, and Restart starts them). That list refreshes over SSH only while the Services page is open (and on ⌘R there), and cAdvisor supplies CPU and memory. If Docker's list cannot be read, the page falls back to cAdvisor only and says why.
 - **Overview:** CPU, memory, root disk, network rates, uptime, one hour of CPU/memory history, active alerts, and connection/alert changes during this app session.
 - **Services:** Prometheus target scrape health, cAdvisor container observations with CPU/memory usage, search, and quick links to Grafana, Portainer, Immich, Rollcall, TGDL, Redmine Dashboard, and Ollama Web UI.
 - **Settings:** add/edit/remove host profiles and exporter selectors, polling every 15–120 seconds, disk warning threshold, optional change notifications, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Profiles, selected host, and global display/update preferences are saved locally using UserDefaults.
 - **Menu bar:** fleet health, individual host status, selected-host metrics and alerts, navigation, refresh, Settings, and Quit. Polling continues when the main window is closed.
 - **Native controls:** sidebar collapse, glass buttons, and an animated Grafana link revealed by the Dashboards button. The animation respects Reduce Motion; SwiftUI handles the material's accessibility behavior.
 - **Keyboard:** ⌘0 Fleet, ⌘1 Overview, ⌘2 Services, ⌘R refresh, ⌘, Settings.
+
+## Container logs & restart
+
+Set **SSH target** in the host editor (`host`, `user@host`, or an alias from `~/.ssh/config`). The app runs your system `/usr/bin/ssh` non-interactively (`BatchMode`, 8 second connect timeout), so keys, `ProxyCommand` and `known_hosts` come from your own setup and the app stores no credentials. The remote user needs access to the Docker socket. Built-in targets are `heimdal` (an alias), `pi@100.117.132.92` (Controller), and `pi@100.75.249.92` (Pi-hole). Existing saved profiles receive these once, unless you already set one. Leave the field blank to keep a host read-only.
+
+The host key must already be trusted. If it is not, the app reports it instead of connecting: run `ssh <target>` once in Terminal, check the fingerprint, and retry. Container names and SSH targets are validated before they reach a command line (a target cannot start with `-`; a name must match Docker's own alphabet). Remote Docker 20.10 and newer are supported.
 
 ## What health means
 
@@ -63,7 +70,7 @@ After a failed refresh the app retains the last snapshot and marks it unavailabl
 
 Alerts are categorized as Connection, Monitoring, Scrape, Resource, or DNS. CPU and memory alert at 90%; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
 
-System notifications are off by default. Enable them in Settings and allow the macOS permission prompt. New and resolved alerts then produce one notification per host change batch; unchanged alerts are quiet. Failed delivery/denied permission is shown in Settings. Notifications from the bare Swift executable are disabled; use the built app bundle. The app never restarts services. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
+System notifications are off by default. Enable them in Settings and allow the macOS permission prompt. New and resolved alerts then produce one notification per host change batch; unchanged alerts are quiet. Failed delivery/denied permission is shown in Settings. Notifications from the bare Swift executable are disabled; use the built app bundle. The app restarts a container only when you press Restart and confirm. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
 
 ## Validate
 
@@ -73,7 +80,9 @@ swift test
 HOMELAB_LIVE_TEST=1 swift test
 ```
 
-Tests cover profile migration/persistence, host isolation, shared-server exporter scoping, unselected-host failures in fleet status, decoding, non-finite samples, ambiguous hosts, container resource joins, stale target status, endpoint validation, API errors, and retaining a snapshot after an HTTP failure while marking it unavailable.
+The live run also reads a few log lines from `node-exporter` on each host over SSH. It never restarts anything. To exercise a real restart, name one container explicitly: `HOMELAB_LIVE_RESTART="Heimdal:container-name" swift test --filter liveRestartOfNamedContainer`.
+
+Tests cover SSH target and container name validation, exact `ssh` command lines, error mapping, log buffering and resume, restart state, profile migration/persistence, host isolation, shared-server exporter scoping, unselected-host failures in fleet status, decoding, non-finite samples, ambiguous hosts, container resource joins, stale target status, endpoint validation, API errors, and retaining a snapshot after an HTTP failure while marking it unavailable.
 
 ## Unsigned releases and updates
 

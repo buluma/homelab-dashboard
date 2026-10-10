@@ -23,10 +23,12 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
     var customLinks: [DashboardLink]?
     var piHoleJob: String?
     var piHoleInstance: String?
+    /// `host` or `user@host` for the system ssh client. Enables container logs and restart; nil keeps the host read-only.
+    var sshTarget: String?
 
     static var heimdal: Self {
         Self(name: "Heimdal", endpoint: "http://100.110.136.4:9091", nodeInstance: "node-exporter:9100",
-             containerInstance: "cadvisor:8080", showServiceLinks: true, showAllTargets: true)
+             containerInstance: "cadvisor:8080", showServiceLinks: true, showAllTargets: true, sshTarget: "heimdal")
     }
     static var controller: Self {
         Self(name: "Controller", endpoint: "http://100.117.132.92:9091", nodeJob: "ctrl-node-exporter",
@@ -36,13 +38,13 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
                 DashboardLink(title: "Portainer", address: "http://100.117.132.92:9000/"),
                 DashboardLink(title: "Pi-hole", address: "http://100.117.132.92:8082/admin/"),
                 DashboardLink(title: "Uptime Kuma", address: "http://100.117.132.92:3001/")
-             ], piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617")
+             ], piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617", sshTarget: "pi@100.117.132.92")
     }
     static var piHole: Self {
         Self(name: "Pi-hole", endpoint: "http://100.75.249.92:9091", nodeInstance: "node-exporter:9100",
              containerInstance: "10.0.0.198:8080", showAllTargets: true,
              customLinks: [DashboardLink(title: "Pi-hole Admin", address: "http://100.75.249.92/admin/")],
-             piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617")
+             piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617", sshTarget: "pi@100.75.249.92")
     }
     var dashboardLinks: [DashboardLink] {
         if let customLinks, !customLinks.isEmpty { return customLinks }
@@ -75,6 +77,9 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
         copy.piHoleJob = piHoleJob?.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.piHoleInstance = piHoleInstance?.trimmingCharacters(in: .whitespacesAndNewlines)
         if (copy.piHoleJob?.isEmpty == false) != (copy.piHoleInstance?.isEmpty == false) { throw ProfileError.requiredFields }
+        if let target = sshTarget?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
+            do { copy.sshTarget = try DockerSSH.validate(target: target) } catch { throw ProfileError.invalidSSHTarget }
+        } else { copy.sshTarget = nil }
         if let links = copy.customLinks {
             copy.customLinks = try links.map { link in
                 let title = link.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,12 +92,13 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum ProfileError: LocalizedError {
-    case requiredFields, invalidLinkHost, lastHost
+    case requiredFields, invalidLinkHost, lastHost, invalidSSHTarget
     var errorDescription: String? {
         switch self {
         case .requiredFields: "Enter a host name, node job, and node instance. Set a container job if you enable containers."
         case .invalidLinkHost: "Dashboard host must be a hostname or IPv4 address, without a scheme, port, or path."
         case .lastHost: "Keep at least one host profile."
+        case .invalidSSHTarget: DockerError.invalidTarget.localizedDescription
         }
     }
 }
@@ -120,6 +126,7 @@ final class AppModel {
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let runner: any SSHRunner
     @ObservationIgnored private let autoStart: Bool
 
     var selected: HostMonitor { monitors.first { $0.profile.id == selectedID } ?? monitors[0] }
@@ -162,8 +169,9 @@ final class AppModel {
     }
     var colorScheme: ColorScheme? { monitors[0].colorScheme }
 
-    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true) {
-        self.defaults = defaults; self.session = session; autoStart = startImmediately
+    init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true,
+         runner: any SSHRunner = ProcessSSHRunner()) {
+        self.defaults = defaults; self.session = session; self.runner = runner; autoStart = startImmediately
         notifications = AlertNotifications(defaults: defaults)
         let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
         var seen: Set<UUID> = []
@@ -191,7 +199,15 @@ final class AppModel {
             }
             defaults.set(2, forKey: "piHoleProfilesVersion")
         }
-        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session) }
+        if seedBuiltIns && defaults.integer(forKey: "sshTargetsVersion") < 1 {
+            for preset in [HostProfile.heimdal, .controller, .piHole] {
+                for index in profiles.indices where profiles[index].endpoint == preset.endpoint && profiles[index].nodeJob == preset.nodeJob && profiles[index].nodeInstance == preset.nodeInstance && profiles[index].sshTarget == nil {
+                    profiles[index].sshTarget = preset.sshTarget
+                }
+            }
+            defaults.set(1, forKey: "sshTargetsVersion")
+        }
+        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner) }
         let initialID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
         destination = Destination(page: .fleet, hostID: initialID)
@@ -223,7 +239,7 @@ final class AppModel {
     func select(_ id: UUID) { navigate(to: page, hostID: id) }
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
-        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session)
+        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {
             monitors[index].stopPolling()
@@ -247,6 +263,12 @@ final class AppModel {
             await withTaskGroup(of: Void.self) { group in
                 for monitor in monitors { group.addTask { await monitor.refresh() } }
             }
+        } else if page == .services {
+            // The container list comes over SSH, so only this page pays for it.
+            let monitor = selected
+            async let metrics: Void = monitor.refresh()
+            async let containers: Void = monitor.refreshInventory()
+            _ = await (metrics, containers)
         } else { await selected.refresh() }
     }
     private func wireNotifications(_ monitor: HostMonitor) {

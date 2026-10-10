@@ -1,8 +1,11 @@
-Keep the menu bar tray running when the dashboard closes.
+See and manage containers over SSH: stopped containers, live logs, and restart.
 
-- Closing the dashboard window leaves the app, tray, and monitoring running.
-- Fleet, Overview, and Services in the tray reopen the same dashboard window.
-- Quit from the app menu, ⌘Q, or Quit in the tray still exits the app.
+- Services lists every container Docker knows, including stopped ones, with their state. CPU and memory still come from cAdvisor.
+- Logs opens a live, filterable view of a container's output and resumes after a dropped connection without repeating lines.
+- Restart asks for confirmation naming the host and container, with an extra warning for proxies, DNS, databases and similar.
+- Each host has an optional SSH target (Settings, Edit host). It uses your own ssh, keys and known_hosts; the app stores no credentials. Leave it blank to keep a host read-only.
+- Built-in hosts get their SSH targets once. Existing settings are preserved.
+- The SSH host key must already be trusted. If it is not, the app says so and asks you to connect once in Terminal.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.

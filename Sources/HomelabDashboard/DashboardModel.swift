@@ -82,10 +82,15 @@ final class HostMonitor {
     private(set) var error: String?
     private(set) var historyError: String?
     private(set) var isRefreshing = false
+    private(set) var restarting: Set<String> = []
+    private(set) var inventory: [DockerContainer] = []
+    private(set) var inventoryError: String?
+    var actionError: String?
     var now = Date()
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let runner: any SSHRunner
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var clockTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -187,12 +192,15 @@ final class HostMonitor {
         if lastUpdated == nil { return error == nil ? "Connecting over your tailnet…" : "No snapshot yet" }
         return isStale ? "Last known data · \(lastUpdated!.formatted(date: .omitted, time: .shortened))" : "\(upCount)/\(targets.count) scrape targets up · \(observedCount) containers observed"
     }
+    var docker: DockerSSH? { profile.sshTarget.map { DockerSSH(target: $0, runner: runner) } }
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
-    init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared) {
+    init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared,
+         runner: any SSHRunner = ProcessSSHRunner()) {
         self.profile = profile
         self.defaults = defaults
         self.session = session
+        self.runner = runner
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
         interval = max(15, min(120, defaults.object(forKey: "pollInterval") as? Double ?? 30))
@@ -305,6 +313,37 @@ final class HostMonitor {
             self.error = message
             now = Date()
             evaluateAlerts()
+        }
+    }
+    /// Lists every container Docker knows, stopped ones included. A failure drops the list, since stale states would be
+    /// shown as current, and surfaces the reason; the page falls back to cAdvisor only.
+    func refreshInventory() async {
+        guard let docker else { return }
+        do {
+            let containers = try await docker.list()
+            try Task.checkCancellation()
+            inventory = containers
+            inventoryError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            inventory = []
+            inventoryError = error.localizedDescription
+        }
+    }
+    /// Restarts a container over SSH. The next poll picks up its new state; nothing is assumed about success beyond docker's exit status.
+    func restartContainer(_ name: String) async {
+        guard let docker else { actionError = DockerError.notConfigured.localizedDescription; return }
+        guard !restarting.contains(name) else { return }
+        restarting.insert(name)
+        actionError = nil
+        defer { restarting.remove(name) }
+        do {
+            try await docker.restart(name)
+            record("Restarted \(name).")
+            await refreshInventory()
+        } catch {
+            actionError = "\(name): \(error.localizedDescription)"
+            record("Restart failed for \(name): \(error.localizedDescription)", warning: true)
         }
     }
     private func record(_ text: String, warning: Bool = false) {
