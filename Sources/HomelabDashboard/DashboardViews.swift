@@ -230,20 +230,23 @@ struct ServicesView: View {
     @State private var search = ""
     @State private var pendingRestart: String?
     @State private var logTarget: LogTarget?
+    @State private var containerSort: ContainerSort?
+    @State private var targetsExpanded = false
+    @State private var containersExpanded = false
     private var filteredTargets: [MonitoredTarget] {
         model.targets.filter { search.isEmpty || ServiceLinks.title(for: $0.job).localizedCaseInsensitiveContains(search) || $0.instance.localizedCaseInsensitiveContains(search) }
     }
     private var filteredContainers: [ContainerRow] {
-        ContainerRow.merge(inventory: model.inventory, observed: model.containers)
+        let rows = ContainerRow.merge(inventory: model.inventory, observed: model.containers)
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        return containerSort?.sorted(rows, at: model.now, sourceLive: containerSourceLive) ?? rows
     }
     private var containerSourceLive: Bool {
         model.containerIsFresh
     }
     // Docker's state wins when known; otherwise fall back to whether cAdvisor saw the container recently.
     private func stateLabel(_ row: ContainerRow) -> String {
-        if let state = row.state { return state.capitalized }
-        return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true ? "Observed" : "Stale"
+        row.stateLabel(at: model.now, sourceLive: containerSourceLive)
     }
     private func restartMessage(for name: String) -> String {
         let stopped = model.inventory.first { $0.name == name }.map { $0.state != "running" } == true
@@ -252,8 +255,27 @@ struct ServicesView: View {
         return [RestartWarning.message(for: name), base].compactMap { $0 }.joined(separator: " ")
     }
     private func stateIsNormal(_ row: ContainerRow) -> Bool {
-        if let running = row.isRunning { return running }
-        return containerSourceLive && row.lastSeen.map({ model.now.timeIntervalSince($0) < 90 }) == true
+        row.stateIsNormal(at: model.now, sourceLive: containerSourceLive)
+    }
+
+    private func sortHeader(_ column: ContainerSort.Column) -> some View {
+        Button {
+            if containerSort?.column == column { containerSort?.ascending.toggle() }
+            else { containerSort = ContainerSort(column: column) }
+        } label: {
+            HStack(spacing: 4) {
+                Text(column.rawValue)
+                if containerSort?.column == column {
+                    Image(systemName: containerSort?.ascending == true ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(containerSort?.column == column ? Color.primary : Color.secondary)
+        .accessibilityLabel("Sort by \(column.rawValue.lowercased())")
+        .accessibilityValue(containerSort?.column == column ? (containerSort?.ascending == true ? "Ascending" : "Descending") : "Not sorted")
+        .help("Sort by \(column.rawValue.lowercased()); click again to reverse")
     }
 
     var body: some View {
@@ -281,84 +303,90 @@ struct ServicesView: View {
                 }
                 }
                 Panel {
-                    VStack(alignment: .leading, spacing: 16) {
+                    DisclosureGroup(isExpanded: $targetsExpanded.animation(.easeInOut(duration: 0.2))) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("Up means the metrics scrape succeeded; it does not guarantee every application feature is working.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if filteredTargets.isEmpty {
+                                Text(search.isEmpty ? "No targets received yet." : "No matching targets.").foregroundStyle(.secondary)
+                            }
+                            ForEach(filteredTargets) { target in
+                                HStack(spacing: 14) {
+                                    let state = model.isStale ? TargetState.unknown : target.state(at: model.now)
+                                    Circle().fill(state == .up ? .green : state == .down ? .red : .gray).frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(ServiceLinks.title(for: target.job)).font(.subheadline.weight(.medium))
+                                        Text(target.instance).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                    }
+                                    Spacer()
+                                    Text("\(Int((target.lastScrapeDuration * 1000).rounded())) ms")
+                                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    Text(state.rawValue).font(.caption.weight(.medium)).frame(width: 64, alignment: .trailing)
+                                }
+                                if target.id != filteredTargets.last?.id { Divider() }
+                            }
+                        }.padding(.top, 16)
+                    } label: {
                         HStack {
                             Text("Prometheus targets").font(.headline)
                             Spacer()
                             Text(model.isStale ? "Last known snapshot" : "\(model.upCount)/\(model.targets.count) up")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("Up means the metrics scrape succeeded; it does not guarantee every application feature is working.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if filteredTargets.isEmpty {
-                            Text(search.isEmpty ? "No targets received yet." : "No matching targets.").foregroundStyle(.secondary)
-                        }
-                        ForEach(filteredTargets) { target in
-                            HStack(spacing: 14) {
-                                let state = model.isStale ? TargetState.unknown : target.state(at: model.now)
-                                Circle().fill(state == .up ? .green : state == .down ? .red : .gray).frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(ServiceLinks.title(for: target.job)).font(.subheadline.weight(.medium))
-                                    Text(target.instance).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                }
-                                Spacer()
-                                Text("\(Int((target.lastScrapeDuration * 1000).rounded())) ms")
-                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                Text(state.rawValue).font(.caption.weight(.medium)).frame(width: 64, alignment: .trailing)
-                            }
-                            if target.id != filteredTargets.last?.id { Divider() }
-                        }
                     }
                 }
                 Panel {
-                    VStack(alignment: .leading, spacing: 16) {
+                    DisclosureGroup(isExpanded: $containersExpanded.animation(.easeInOut(duration: 0.2))) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if filteredContainers.isEmpty {
+                                Text(search.isEmpty ? (model.profile.containerInstance.isEmpty ? "Container monitoring is not configured for this host." : "No container observations available.") : "No matching containers.").foregroundStyle(.secondary)
+                            }
+                            if let inventoryError = model.inventoryError {
+                                Text("Docker state unavailable, showing cAdvisor only: \(inventoryError)").font(.caption).foregroundStyle(.orange)
+                            }
+                            if let actionError = model.actionError {
+                                Text(actionError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                            }
+                            HStack {
+                                sortHeader(.name).frame(maxWidth: .infinity, alignment: .leading)
+                                sortHeader(.cpu).frame(width: 70, alignment: .trailing)
+                                sortHeader(.memory).frame(width: 95, alignment: .trailing)
+                                sortHeader(.state).frame(width: 80, alignment: .trailing)
+                                if model.docker != nil { Color.clear.frame(width: 150, height: 1) }
+                            }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(filteredContainers) { container in
+                                HStack {
+                                    Text(container.name).font(.subheadline).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(DisplayFormat.percent(container.cpu)).frame(width: 70, alignment: .trailing)
+                                    Text(DisplayFormat.bytes(container.memory)).frame(width: 95, alignment: .trailing)
+                                    Text(stateLabel(container))
+                                        .foregroundStyle(stateIsNormal(container) ? Color.secondary : Color.orange)
+                                        .help(container.status ?? "")
+                                        .frame(width: 80, alignment: .trailing)
+                                    if model.docker != nil {
+                                        HStack(spacing: 6) {
+                                            Button("Logs", systemImage: "text.alignleft") { logTarget = LogTarget(id: container.name) }
+                                            Button("Restart", systemImage: "arrow.clockwise") { pendingRestart = container.name }
+                                                .disabled(model.restarting.contains(container.name))
+                                                .overlay { if model.restarting.contains(container.name) { ProgressView().controlSize(.small) } }
+                                        }
+                                        .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
+                                        .frame(width: 150, alignment: .trailing)
+                                    }
+                                }.font(.caption).monospacedDigit()
+                                if container.id != filteredContainers.last?.id { Divider() }
+                            }
+                        }.padding(.top, 16)
+                    } label: {
                         HStack {
                             Text("Containers").font(.headline)
                             Spacer()
                             let stopped = model.inventory.filter { $0.state != "running" }.count
                             Text("\(model.observedCount) recently observed" + (stopped > 0 ? " · \(stopped) stopped" : ""))
                                 .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if filteredContainers.isEmpty {
-                            Text(search.isEmpty ? (model.profile.containerInstance.isEmpty ? "Container monitoring is not configured for this host." : "No container observations available.") : "No matching containers.").foregroundStyle(.secondary)
-                        }
-                        if let inventoryError = model.inventoryError {
-                            Text("Docker state unavailable, showing cAdvisor only: \(inventoryError)").font(.caption).foregroundStyle(.orange)
-                        }
-                        if let actionError = model.actionError {
-                            Text(actionError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                        }
-                        HStack {
-                            Text("NAME").frame(maxWidth: .infinity, alignment: .leading)
-                            Text("CPU").frame(width: 70, alignment: .trailing)
-                            Text("MEMORY").frame(width: 95, alignment: .trailing)
-                            Text("STATE").frame(width: 80, alignment: .trailing)
-                            if model.docker != nil { Color.clear.frame(width: 150, height: 1) }
-                        }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        ForEach(filteredContainers) { container in
-                            HStack {
-                                Text(container.name).font(.subheadline).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(DisplayFormat.percent(container.cpu)).frame(width: 70, alignment: .trailing)
-                                Text(DisplayFormat.bytes(container.memory)).frame(width: 95, alignment: .trailing)
-                                Text(stateLabel(container))
-                                    .foregroundStyle(stateIsNormal(container) ? Color.secondary : Color.orange)
-                                    .help(container.status ?? "")
-                                    .frame(width: 80, alignment: .trailing)
-                                if model.docker != nil {
-                                    HStack(spacing: 6) {
-                                        Button("Logs", systemImage: "text.alignleft") { logTarget = LogTarget(id: container.name) }
-                                        Button("Restart", systemImage: "arrow.clockwise") { pendingRestart = container.name }
-                                            .disabled(model.restarting.contains(container.name))
-                                            .overlay { if model.restarting.contains(container.name) { ProgressView().controlSize(.small) } }
-                                    }
-                                    .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
-                                    .frame(width: 150, alignment: .trailing)
-                                }
-                            }.font(.caption).monospacedDigit()
-                            if container.id != filteredContainers.last?.id { Divider() }
                         }
                     }
                 }
