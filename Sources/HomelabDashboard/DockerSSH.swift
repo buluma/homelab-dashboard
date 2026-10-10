@@ -177,7 +177,21 @@ struct ProcessSSHRunner: SSHRunner {
             process.standardOutput = out
             process.standardError = err
         }
-        func stop() { if process.isRunning { process.terminate() } }
+        // Cancellation and launch share one lock: a stop requested before launch
+        // must not be forgotten just because the process is not running yet.
+        private let stopped = Mutex(false)
+        func start() throws {
+            try stopped.withLock { stopped in
+                guard !stopped else { throw CancellationError() }
+                try process.run()
+            }
+        }
+        func stop() {
+            stopped.withLock { stopped in
+                stopped = true
+                if process.isRunning { process.terminate() }
+            }
+        }
         // Process.waitUntilExit can sleep forever when the process exits between its check and its run loop wait.
         func waitForExit() async { for await _ in exit.stream { break } }
     }
@@ -195,7 +209,7 @@ struct ProcessSSHRunner: SSHRunner {
         defer { timer.cancel() }
         let result = try await withTaskCancellationHandler {
             try await Task.detached {
-                try job.process.run()
+                try job.start()
                 let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
                 let stdout = (try? job.out.fileHandleForReading.readToEnd()) ?? Data()
                 let errData = await stderr.value
@@ -204,6 +218,7 @@ struct ProcessSSHRunner: SSHRunner {
                                  stdout: String(decoding: stdout, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
             }.value
         } onCancel: { job.stop() }
+        try Task.checkCancellation()
         // Only a process our timer signalled counts, so a command that finished just as the timer fired is not reported as hung.
         if job.timedOut.withLock({ $0 }) && job.process.terminationReason == .uncaughtSignal { throw DockerError.timedOut }
         return result
@@ -214,7 +229,7 @@ struct ProcessSSHRunner: SSHRunner {
             let job = Job(executable: executable, arguments: fullArguments(arguments))
             let task = Task.detached {
                 do {
-                    try job.process.run()
+                    try job.start()
                     let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
                     for try await line in job.out.fileHandleForReading.bytes.lines { continuation.yield(line) }
                     let errData = await stderr.value
