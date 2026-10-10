@@ -370,12 +370,18 @@ struct DockerSSHTests {
         let runner = FakeRunner()
         runner.lines = (1...6000).map { "line \($0)" }
         let session = ContainerLogSession(hostName: "Heimdal", container: "grafana", docker: DockerSSH(target: "heimdal", runner: runner))
+        let started = ContinuousClock.now
         session.start()
         try await session.waitUntilIdle()
         #expect(session.buffer.lines.count == 5000)
         #expect(session.buffer.lines.last?.text == "line 6000")
         #expect(session.buffer.droppedCount == 1000)
-        #expect(session.flushCount <= 5, "6000 lines caused \(session.flushCount) UI updates")
+        // Slow scheduling can spread a burst over multiple 100ms batches.
+        // Check the promised update rate, with one final flush and boundary tolerance.
+        let elapsed = started.duration(to: .now).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        let allowedUpdates = Int(ceil(seconds * 10)) + 1
+        #expect(session.flushCount <= allowedUpdates, "6000 lines caused \(session.flushCount) updates in \(seconds)s")
     }
 
     @MainActor @Test func aSingleLineOnAnOpenStreamStillAppearsPromptly() async throws {
