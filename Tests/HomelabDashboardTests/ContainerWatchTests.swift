@@ -256,3 +256,47 @@ extension ContainerStoppedAlertTests {
         #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: grafana stopped") })
     }
 }
+
+extension ContainerStoppedAlertTests {
+    @MainActor @Test func aMissingContainerCanBeMutedWithoutReportingRecovery() async {
+        let monitor = makeMonitor()
+        ScriptedPrometheus.containers.withLock { $0 = [("grafana", 60), ("redis", 60)] }
+        await monitor.refresh()
+        ScriptedPrometheus.containers.withLock { $0 = [("redis", 2)] }
+        await monitor.refresh()
+        monitor.advanceClock(to: Date().addingTimeInterval(35))
+        #expect(stoppedAlerts(monitor).count == 1)
+        #expect(!monitor.containers.contains { $0.name == "grafana" })
+        #expect(monitor.containerRows.contains { $0.name == "grafana" })
+        var changes: [AlertChanges] = []
+        monitor.onAlertChanges = { changes.append($0) }
+        monitor.muteContainerAlert("grafana", duration: .forever)
+        #expect(stoppedAlerts(monitor).isEmpty)
+        #expect(monitor.health == .good)
+        #expect(changes.isEmpty, "muting must not notify a false recovery")
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: grafana") })
+        #expect(monitor.containerRows.contains { $0.name == "grafana" }, "keep an unmute control after suppression")
+        monitor.unmuteContainerAlert("grafana")
+        #expect(changes.last?.raised.contains { $0.id == "container-stopped-grafana" } == true)
+        #expect(stoppedAlerts(monitor).count == 1)
+    }
+
+    @MainActor @Test func untilRunningMuteSurvivesCachedDataAndClearsOnReturn() async {
+        let monitor = makeMonitor()
+        ScriptedPrometheus.containers.withLock { $0 = [("grafana", 60)] }
+        await monitor.refresh()
+        monitor.muteContainerAlert("grafana", duration: .untilRunning)
+        #expect(monitor.isContainerAlertMuted("grafana"))
+        monitor.advanceClock(to: Date().addingTimeInterval(35))
+        #expect(monitor.isContainerAlertMuted("grafana"))
+        #expect(stoppedAlerts(monitor).isEmpty)
+        ScriptedPrometheus.containers.withLock { $0 = [] }
+        await monitor.refresh()
+        #expect(monitor.isContainerAlertMuted("grafana"))
+        // The scripted exporter reports a newer observation; avoid waiting for a real scrape.
+        ScriptedPrometheus.containers.withLock { $0 = [("grafana", -1)] }
+        await monitor.refresh()
+        #expect(!monitor.isContainerAlertMuted("grafana"))
+        #expect(stoppedAlerts(monitor).isEmpty)
+    }
+}
