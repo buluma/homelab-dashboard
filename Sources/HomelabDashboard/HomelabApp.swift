@@ -10,6 +10,7 @@ struct HomelabApp: App {
         // and reuses the dashboard instead of creating duplicate windows.
         WindowGroup("Homelab Dashboard", id: "main", for: String.self) { _ in
             ContentView(model: model)
+                .modifier(FrostedWindowBackground())
                 .tint(model.accent.color)
                 .preferredColorScheme(model.colorScheme)
         }
@@ -78,6 +79,7 @@ struct ContentView: View {
                     Label("Settings", systemImage: "gearshape").tag(Page.settings)
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {

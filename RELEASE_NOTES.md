@@ -1,9 +1,8 @@
-Mute stopped-container alerts during planned maintenance.
+Bring desktop colours into the dashboard with a native frosted window.
 
-- In Services, use a container's alert menu to mute for one hour, until it stops and is observed running again, or indefinitely. Unmute from the same menu.
-- Mutes persist per host and container, suppress the stopped alert from fleet health and notifications, and update immediately in the interface.
-- Muting records a mute action rather than reporting a false recovery. Timed mutes expire after a successful fresh container check.
-- Containers that stop reporting remain in Services, so mute controls stay available even without SSH inventory.
+- The main window now uses a native translucent backdrop, with lightly tinted cards and a transparent sidebar and Settings background.
+- Light and dark appearances use separate tints to keep dashboard content readable.
+- macOS Reduce Transparency uses solid window and card surfaces.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.
