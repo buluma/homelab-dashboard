@@ -206,7 +206,7 @@ final class HostMonitor {
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
     init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared,
-         runner: any SSHRunner = ProcessSSHRunner()) {
+         runner: any SSHRunner = ProcessSSHRunner.standard) {
         self.profile = profile
         self.defaults = defaults
         self.session = session
