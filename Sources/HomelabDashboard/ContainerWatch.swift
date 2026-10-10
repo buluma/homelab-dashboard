@@ -1,0 +1,31 @@
+import Foundation
+
+/// Notices containers that were running and then stopped reporting. A container only counts once it has been
+/// seen running during this session, so one that was already down when the app started is not an alert.
+struct ContainerWatch {
+    /// Matches `ContainerObservation.isRecent`: seen within 90 seconds is running, anything older has stopped.
+    static let grace: TimeInterval = 90
+    /// A restart started here is expected to take a while to show up again in cAdvisor.
+    static let restartAllowance: TimeInterval = 180
+
+    struct Stopped: Equatable, Sendable {
+        let name: String
+        let lastSeen: Date
+    }
+
+    private var running: [String: Date] = [:]
+    private var restarted: [String: Date] = [:]
+
+    mutating func noteRestart(_ name: String, at date: Date) { restarted[name] = date }
+
+    /// Records what is running now and returns every container that was running and no longer is. Works whether
+    /// cAdvisor keeps a dead container's series with an old timestamp or drops it altogether.
+    mutating func update(observed: [ContainerObservation], now: Date, restarting: Set<String> = []) -> [Stopped] {
+        for container in observed where container.isRecent(at: now) { running[container.name] = container.lastSeen }
+        restarted = restarted.filter { now.timeIntervalSince($0.value) < Self.restartAllowance }
+        return running.compactMap { name, lastSeen in
+            guard now.timeIntervalSince(lastSeen) >= Self.grace, !restarting.contains(name), restarted[name] == nil else { return nil }
+            return Stopped(name: name, lastSeen: lastSeen)
+        }.sorted { $0.name < $1.name }
+    }
+}

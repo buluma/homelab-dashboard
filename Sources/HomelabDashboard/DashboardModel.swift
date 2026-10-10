@@ -100,6 +100,7 @@ final class HostMonitor {
     @ObservationIgnored private var connectionFailure = false
     @ObservationIgnored private var resourceActive: Set<String> = []
     @ObservationIgnored private var lastLiveAlerts: [MonitorAlert] = []
+    @ObservationIgnored private var containerWatch = ContainerWatch()
 
     var colorScheme: ColorScheme? {
         appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
@@ -159,6 +160,13 @@ final class HostMonitor {
                 add("metrics-missing", .monitoring, "Some host metrics are missing. Check the node instance.")
             }
             if !profile.containerInstance.isEmpty && !containerIsFresh { add("containers-missing", .monitoring, "Container observations are unavailable or stale.") }
+            if !profile.containerInstance.isEmpty && containerIsFresh {
+                let formatter = RelativeDateTimeFormatter()
+                for stopped in containerWatch.update(observed: containers, now: now, restarting: restarting) {
+                    add("container-stopped-" + stopped.name, .container,
+                        "\(stopped.name) stopped unexpectedly, last seen \(formatter.localizedString(for: stopped.lastSeen, relativeTo: now)).")
+                }
+            }
             if piHoleConfigured {
                 if !piHoleIsFresh { add("pihole-missing", .monitoring, piHoleError ?? "Pi-hole statistics are unavailable or stale; DNS health is unknown.") }
                 else if piHoleMetrics.blocking == false { add("pihole-blocking", .dns, "Pi-hole reports DNS blocking disabled.") }
@@ -169,6 +177,8 @@ final class HostMonitor {
             guard !result.contains(where: { $0.id == alert.id }) else { return false }
             if error != nil || isStale { return !["connection", "monitoring", "stale"].contains(alert.id) }
             if alert.kind == .dns { return !piHoleIsFresh }
+            // Without fresh container data nothing can show that the container is back.
+            if alert.kind == .container { return !containerIsFresh }
             if alert.kind == .resource {
                 let value = alert.id == "resource-disk" ? metrics.diskPercent : alert.id == "resource-cpu" ? metrics.cpu : metrics.memoryPercent
                 return !nodeIsFresh || value == nil
@@ -220,11 +230,14 @@ final class HostMonitor {
     private func startClock() {
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.now = Date()
-                if self?.isRefreshing == false { self?.evaluateAlerts() }
+                self?.advanceClock()
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
+    }
+    func advanceClock(to date: Date = Date()) {
+        now = date
+        if !isRefreshing { evaluateAlerts() }
     }
     func startPolling() {
         pollTask?.cancel()
@@ -335,6 +348,7 @@ final class HostMonitor {
         guard let docker else { actionError = DockerError.notConfigured.localizedDescription; return }
         guard !restarting.contains(name) else { return }
         restarting.insert(name)
+        containerWatch.noteRestart(name, at: Date())
         actionError = nil
         defer { restarting.remove(name) }
         do {
