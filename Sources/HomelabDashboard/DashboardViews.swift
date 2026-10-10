@@ -19,8 +19,7 @@ struct Panel<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: .rect(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.06), lineWidth: 1))
+            .dashboardSurface()
     }
 }
 
@@ -183,9 +182,9 @@ struct OverviewView: View {
             }
         }
         .padding(24)
+        .dashboardSurface(cornerRadius: 22)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 22).fill(.background.secondary)
                 LinearGradient(colors: [model.accent.color.opacity(0.18), .teal.opacity(0.08), .clear],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
@@ -508,7 +507,7 @@ struct PreferencesView: View {
                     Toggle("Show menu bar tray", isOn: $model.showTray)
                 }
             }
-            .formStyle(.grouped).scrollDisabled(true).frame(height: 475)
+            .formStyle(.grouped).scrollContentBackground(.hidden).scrollDisabled(true).frame(height: 475)
             HStack {
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")").font(.caption).foregroundStyle(.secondary)
                 Spacer()

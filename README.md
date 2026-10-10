@@ -53,6 +53,7 @@ Monitoring only reads the Prometheus API; no server agent is required. Container
 - **Collapsible sections:** Prometheus targets and Containers start collapsed on entering Services. Their summaries stay visible while collapsed or expanded; use each disclosure arrow to show or hide its details independently.
 - **Settings:** add/edit/remove host profiles and exporter selectors, polling every 15–120 seconds, disk warning threshold, optional change notifications, appearance, accent, clear glass for the Overview dashboard link, and tray visibility. Profiles, selected host, and global display/update preferences are saved locally using UserDefaults.
 - **Menu bar:** fleet health, individual host status, selected-host metrics and alerts, navigation, refresh, Settings, and Quit. Polling continues when the main window is closed.
+- **Frosted window:** the main dashboard uses a native translucent backdrop with lightly tinted cards in light and dark mode. macOS Reduce Transparency replaces the backdrop and card fills with solid surfaces.
 - **Native controls:** sidebar collapse, glass buttons, and an animated Grafana link revealed by the Dashboards button. The animation respects Reduce Motion; SwiftUI handles the material's accessibility behavior.
 - **Keyboard:** ⌘0 Fleet, ⌘1 Overview, ⌘2 Services, ⌘R refresh, ⌘, Settings.
 
