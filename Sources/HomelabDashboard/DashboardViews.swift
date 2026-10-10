@@ -354,7 +354,7 @@ struct ServicesView: View {
                                 sortHeader(.cpu).frame(width: 70, alignment: .trailing)
                                 sortHeader(.memory).frame(width: 95, alignment: .trailing)
                                 sortHeader(.state).frame(width: 80, alignment: .trailing)
-                                if model.docker != nil { Color.clear.frame(width: 150, height: 1) }
+                                Color.clear.frame(width: 190, height: 1)
                             }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                             ForEach(filteredContainers) { container in
                                 HStack {
@@ -366,16 +366,18 @@ struct ServicesView: View {
                                         .foregroundStyle(stateIsNormal(container) ? Color.secondary : Color.orange)
                                         .help(container.status ?? "")
                                         .frame(width: 80, alignment: .trailing)
-                                    if model.docker != nil {
-                                        HStack(spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        ContainerAlertMuteMenu(model: model, name: container.name)
+                                        if model.docker != nil {
+                                            HStack(spacing: 6) {
                                             Button("Logs", systemImage: "text.alignleft") { logTarget = LogTarget(id: container.name) }
                                             Button("Restart", systemImage: "arrow.clockwise") { pendingRestart = container.name }
                                                 .disabled(model.restarting.contains(container.name))
                                                 .overlay { if model.restarting.contains(container.name) { ProgressView().controlSize(.small) } }
+                                            }.labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
                                         }
-                                        .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
-                                        .frame(width: 150, alignment: .trailing)
                                     }
+                                    .frame(width: 190, alignment: .trailing)
                                 }.font(.caption).monospacedDigit()
                                 if container.id != filteredContainers.last?.id { Divider() }
                             }
@@ -413,6 +415,33 @@ struct ServicesView: View {
             if let docker = model.docker {
                 ContainerLogView(session: ContainerLogSession(hostName: model.profile.name, container: target.id, docker: docker)) { logTarget = nil }
             }
+        }
+    }
+}
+
+private struct ContainerAlertMuteMenu: View {
+    var model: HostMonitor
+    var name: String
+    private var isMuted: Bool { model.isContainerAlertMuted(name) }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Menu {
+                if isMuted {
+                    Button("Unmute alert") { model.unmuteContainerAlert(name) }
+                } else {
+                    Button("Mute for 1 hour") { model.muteContainerAlert(name, duration: .hour) }
+                    Button("Mute until it runs again") { model.muteContainerAlert(name, duration: .untilRunning) }
+                    Button("Mute indefinitely") { model.muteContainerAlert(name, duration: .forever) }
+                }
+            } label: {
+                Image(systemName: isMuted ? "bell.slash.fill" : "bell.slash")
+            }
+            .help(isMuted ? "Container alert muted. Click to unmute." : "Mute this container's stopped alert")
+            .menuStyle(.borderlessButton)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            if isMuted { Text("Muted").font(.caption2).foregroundStyle(.secondary) }
         }
     }
 }
