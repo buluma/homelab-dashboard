@@ -100,6 +100,16 @@ Host *
 
 The host key must already be trusted. If it is not, the app reports it instead of connecting: run `ssh <target>` once in Terminal, check the fingerprint, and retry. Container names and SSH targets are validated before they reach a command line (a target cannot start with `-`; a name must match Docker's own alphabet). Remote Docker 20.10 and newer are supported.
 
+## Container stopped alert
+
+A container that cAdvisor saw running and then stops reporting raises a **Container** alert (`grafana stopped unexpectedly, last seen 4 minutes ago`) once it has been missing for 90 seconds, so a restart or one missed scrape stays quiet. It uses cAdvisor over Prometheus, so it works in the background with no SSH and no Services page open. It resolves when the container reports again and uses the same alert, tray and notification paths as the others.
+
+- Only containers seen running during this session count. One that was already down when the app started is not an alert, and the first snapshot is a baseline.
+- Restarting through the app suppresses new stop alerts while restarting and for 3 minutes from the attempt. A failed attempt removes that exemption. An existing stopped-container alert stays active until cAdvisor observes the container running again.
+- Without fresh cAdvisor data the alert is neither raised nor cleared, since nothing can show whether the container is back.
+- A container you stop on purpose, for example in Portainer, alerts until it returns or the app restarts. There is no per-container mute yet.
+- A container removed and recreated under a new name leaves the old name alerting until the app restarts.
+
 ## What health means
 
 A target marked **Up** means Prometheus recently scraped its metrics successfully. It does not mean every feature of that application is healthy. A container marked **Observed** means cAdvisor reported it in the last 90 seconds; Docker health check status is not available here. Container CPU percentage is relative to one CPU core and can exceed 100%.
@@ -108,7 +118,7 @@ CPU and network rates use five-minute averages. Network rates sum interfaces exc
 
 After a failed refresh the app retains the last snapshot and marks it unavailable. Missing metrics render as `—`; stale targets render as Unknown. No successful snapshot is reported as healthy when the configured host or container exporter is unavailable. History refreshes every two minutes, separately from current readings. Activity is kept in memory for this session (up to 50 events); the chart's history comes from Prometheus.
 
-Alerts are categorized as Connection, Monitoring, Scrape, Resource, or DNS. CPU and memory alert at 90%; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
+Alerts are categorized as Connection, Monitoring, Scrape, Resource, DNS, or Container. CPU and memory alert at 90%; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
 
 System notifications are off by default. Enable them in Settings and allow the macOS permission prompt. New and resolved alerts then produce one notification per host change batch; unchanged alerts are quiet. Failed delivery/denied permission is shown in Settings. Notifications from the bare Swift executable are disabled; use the built app bundle. The app restarts a container only when you press Restart and confirm. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
 
