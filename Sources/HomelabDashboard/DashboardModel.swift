@@ -69,6 +69,7 @@ final class HostMonitor {
     private(set) var metrics = HostMetrics()
     private(set) var targets: [MonitoredTarget] = []
     private(set) var containers: [ContainerObservation] = []
+    private(set) var stoppedContainers: [ContainerWatch.Stopped] = []
     private(set) var history: [HistoryPoint] = []
     private(set) var diskHistory: [HistoryPoint] = []
     private(set) var diskHistoryError: String?
@@ -101,7 +102,7 @@ final class HostMonitor {
     @ObservationIgnored private var resourceActive: Set<String> = []
     @ObservationIgnored private var lastLiveAlerts: [MonitorAlert] = []
     @ObservationIgnored private var containerWatch = ContainerWatch()
-    @ObservationIgnored private var containerAlertMutes: ContainerAlertMutes
+    private var containerAlertMutes: ContainerAlertMutes
 
     var colorScheme: ColorScheme? {
         appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
@@ -162,9 +163,9 @@ final class HostMonitor {
             }
             if !profile.containerInstance.isEmpty && !containerIsFresh { add("containers-missing", .monitoring, "Container observations are unavailable or stale.") }
             if !profile.containerInstance.isEmpty && containerIsFresh {
-                containerAlertMutes.updateRunning(containers, at: now)
+                stoppedContainers = containerWatch.update(observed: containers, now: now, restarting: restarting)
                 let formatter = RelativeDateTimeFormatter()
-                for stopped in containerWatch.update(observed: containers, now: now, restarting: restarting) {
+                for stopped in stoppedContainers {
                     guard !containerAlertMutes.isMuted(stopped.name, at: now) else { continue }
                     add("container-stopped-" + stopped.name, .container,
                         "\(stopped.name) stopped unexpectedly, last seen \(formatter.localizedString(for: stopped.lastSeen, relativeTo: now)).")
@@ -195,7 +196,11 @@ final class HostMonitor {
         let tracked = result + retained
         lastLiveAlerts = tracked
         activeAlerts = result
-        let changes = alertTracker.update(tracked)
+        let rawChanges = alertTracker.update(tracked)
+        let changes = AlertChanges(raised: rawChanges.raised, resolved: rawChanges.resolved.filter { alert in
+            guard alert.kind == .container else { return true }
+            return !isContainerAlertMuted(String(alert.id.dropFirst("container-stopped-".count)))
+        }, isBaseline: rawChanges.isBaseline)
         for alert in changes.resolved { record("Resolved: \(alert.message)") }
         for alert in changes.raised { record("\(alert.kind.rawValue): \(alert.message)", warning: true) }
         if !changes.isEmpty { onAlertChanges?(changes) }
@@ -248,7 +253,10 @@ final class HostMonitor {
         if !isRefreshing { evaluateAlerts() }
     }
     func muteContainerAlert(_ name: String, duration: ContainerAlertMutes.Duration) {
-        containerAlertMutes.mute(name, duration: duration, at: now)
+        let isStopped = stoppedContainers.contains { $0.name == name }
+            || inventory.contains { $0.name == name && $0.state != "running" }
+        containerAlertMutes.mute(name, duration: duration, at: max(now, Date()), isStopped: isStopped)
+        record("Muted stopped alert for \(name).")
         evaluateAlerts()
     }
     func unmuteContainerAlert(_ name: String) {
@@ -256,6 +264,13 @@ final class HostMonitor {
         evaluateAlerts()
     }
     func isContainerAlertMuted(_ name: String) -> Bool { containerAlertMutes.isMuted(name, at: now) }
+    var containerRows: [ContainerRow] {
+        let observedNames = Set(containers.map(\.name))
+        let missing = stoppedContainers.filter { !observedNames.contains($0.name) }.map {
+            ContainerObservation(name: $0.name, lastSeen: $0.lastSeen, cpu: nil, memory: nil)
+        }
+        return ContainerRow.merge(inventory: inventory, observed: containers + missing)
+    }
     func startPolling() {
         pollTask?.cancel()
         generation += 1
@@ -306,6 +321,7 @@ final class HostMonitor {
                     piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
                 }
             }
+            if containerIsFresh { containerAlertMutes.updateRunning(containers, at: now) }
             evaluateAlerts()
             if diskHistoryFetched == nil || now.timeIntervalSince(diskHistoryFetched!) >= 600 {
                 do {

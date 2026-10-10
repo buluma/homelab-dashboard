@@ -237,7 +237,7 @@ struct ServicesView: View {
         model.targets.filter { search.isEmpty || ServiceLinks.title(for: $0.job).localizedCaseInsensitiveContains(search) || $0.instance.localizedCaseInsensitiveContains(search) }
     }
     private var filteredContainers: [ContainerRow] {
-        let rows = ContainerRow.merge(inventory: model.inventory, observed: model.containers)
+        let rows = model.containerRows
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
         return containerSort?.sorted(rows, at: model.now, sourceLive: containerSourceLive) ?? rows
     }
