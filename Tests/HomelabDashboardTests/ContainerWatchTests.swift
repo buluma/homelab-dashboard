@@ -60,6 +60,24 @@ struct ContainerWatchTests {
         #expect(watch.update(observed: [], now: t0 + 200).map(\.name) == ["a"])
     }
 
+    @Test func restartingDoesNotResolveAnAlreadyStoppedContainer() {
+        var watch = ContainerWatch()
+        _ = watch.update(observed: [seen("a", at: t0)], now: t0)
+        #expect(watch.update(observed: [], now: t0 + 100).map(\.name) == ["a"])
+        watch.noteRestart("a", at: t0 + 101)
+        #expect(watch.update(observed: [], now: t0 + 102, restarting: ["a"]).map(\.name) == ["a"])
+        #expect(watch.update(observed: [], now: t0 + 110).map(\.name) == ["a"])
+        #expect(watch.update(observed: [seen("a", at: t0 + 120)], now: t0 + 120).isEmpty)
+    }
+
+    @Test func failedRestartRemovesTheGraceExemption() {
+        var watch = ContainerWatch()
+        _ = watch.update(observed: [seen("a", at: t0)], now: t0)
+        watch.noteRestart("a", at: t0 + 10)
+        watch.cancelRestart("a")
+        #expect(watch.update(observed: [], now: t0 + 100).map(\.name) == ["a"])
+    }
+
     @Test func severalStoppedContainersComeBackInNameOrder() {
         var watch = ContainerWatch()
         _ = watch.update(observed: [seen("zeta", at: t0), seen("alpha", at: t0), seen("mid", at: t0)], now: t0)
@@ -209,5 +227,32 @@ struct ContainerStoppedAlertTests {
         await monitor.refresh()
         monitor.advanceClock(to: Date().addingTimeInterval(120))
         #expect(stoppedAlerts(monitor).isEmpty)
+    }
+}
+
+private struct FailedRestartRunner: SSHRunner {
+    func run(arguments: [String]) async throws -> SSHResult {
+        SSHResult(status: 1, stdout: "", stderr: "permission denied")
+    }
+    func stream(arguments: [String]) -> AsyncThrowingStream<String, Error> { AsyncThrowingStream { $0.finish() } }
+}
+
+extension ContainerStoppedAlertTests {
+    @MainActor @Test func failedRestartRetainsAnExistingStoppedAlert() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPrometheus.self]
+        let monitor = HostMonitor(profile: .heimdal, defaults: UserDefaults(suiteName: "review-restart-\(UUID().uuidString)")!,
+                                  startImmediately: false, session: URLSession(configuration: configuration), runner: FailedRestartRunner())
+        ScriptedPrometheus.containers.withLock { $0 = [("grafana", 60), ("redis", 60)] }
+        await monitor.refresh()
+        ScriptedPrometheus.containers.withLock { $0 = [("redis", 2)] }
+        await monitor.refresh()
+        monitor.advanceClock(to: Date().addingTimeInterval(35))
+        #expect(stoppedAlerts(monitor).count == 1)
+        await monitor.restartContainer("grafana")
+        #expect(monitor.actionError != nil)
+        monitor.advanceClock(to: Date().addingTimeInterval(36))
+        #expect(stoppedAlerts(monitor).count == 1, "failed restart must retain the stopped alert")
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: grafana stopped") })
     }
 }

@@ -15,17 +15,24 @@ struct ContainerWatch {
 
     private var running: [String: Date] = [:]
     private var restarted: [String: Date] = [:]
+    private var alerted: Set<String> = []
 
     mutating func noteRestart(_ name: String, at date: Date) { restarted[name] = date }
+    mutating func cancelRestart(_ name: String) { restarted.removeValue(forKey: name) }
 
     /// Records what is running now and returns every container that was running and no longer is. Works whether
     /// cAdvisor keeps a dead container's series with an old timestamp or drops it altogether.
     mutating func update(observed: [ContainerObservation], now: Date, restarting: Set<String> = []) -> [Stopped] {
         for container in observed where container.isRecent(at: now) { running[container.name] = container.lastSeen }
         restarted = restarted.filter { now.timeIntervalSince($0.value) < Self.restartAllowance }
-        return running.compactMap { name, lastSeen in
-            guard now.timeIntervalSince(lastSeen) >= Self.grace, !restarting.contains(name), restarted[name] == nil else { return nil }
+        let stopped: [Stopped] = running.compactMap { name, lastSeen in
+            guard now.timeIntervalSince(lastSeen) >= Self.grace else { return nil }
+            // A restart can suppress a new warning, but cannot prove an existing
+            // stopped container recovered. Only a recent observation clears it.
+            if !alerted.contains(name), restarting.contains(name) || restarted[name] != nil { return nil }
             return Stopped(name: name, lastSeen: lastSeen)
         }.sorted { $0.name < $1.name }
+        alerted = Set(stopped.map(\.name))
+        return stopped
     }
 }

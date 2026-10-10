@@ -356,6 +356,7 @@ final class HostMonitor {
             record("Restarted \(name).")
             await refreshInventory()
         } catch {
+            containerWatch.cancelRestart(name)
             actionError = "\(name): \(error.localizedDescription)"
             record("Restart failed for \(name): \(error.localizedDescription)", warning: true)
         }
