@@ -497,6 +497,17 @@ struct DockerSSHTests {
         }
     }
 
+    @Test func alreadyCancelledCommandNeverLaunchesSSH() async throws {
+        try await withStub(#"echo executed > "$PIDFILE""#) { stub, marker in
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await ProcessSSHRunner(executable: stub).run(arguments: [])
+            }
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+        }
+    }
+
     @Test func runnerStopsAWaitingCommandWhenItsTaskIsCancelled() async throws {
         try await withStub(#"echo $$ > "$PIDFILE"; exec sleep 30"#) { stub, pidFile in
             let task = Task { try await ProcessSSHRunner(executable: stub, timeout: 30).run(arguments: []) }
