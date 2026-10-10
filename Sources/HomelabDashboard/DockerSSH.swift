@@ -153,6 +153,13 @@ struct LogBuffer: Sendable {
 struct ProcessSSHRunner: SSHRunner {
     var executable = URL(fileURLWithPath: "/usr/bin/ssh")
     var timeout: TimeInterval = 60
+    /// Resolved on each call, so the directory is only prepared once real ssh is about to run.
+    var sharing: (@Sendable () -> ConnectionSharing?)?
+
+    /// The runner the app uses: connection sharing unless the user opted out.
+    static var standard: ProcessSSHRunner {
+        ProcessSSHRunner(sharing: { ConnectionSharing.configured(defaults: .standard) { ConnectionSharing.shared } })
+    }
 
     private final class Job: @unchecked Sendable {
         let process = Process()
@@ -189,8 +196,10 @@ struct ProcessSSHRunner: SSHRunner {
         func waitForExit() async { for await _ in exit.stream { break } }
     }
 
+    private func fullArguments(_ arguments: [String]) -> [String] { (sharing?()?.options ?? []) + arguments }
+
     func run(arguments: [String]) async throws -> SSHResult {
-        let job = Job(executable: executable, arguments: arguments)
+        let job = Job(executable: executable, arguments: fullArguments(arguments))
         let timer = Task.detached { [timeout] in
             try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled else { return }
@@ -217,7 +226,7 @@ struct ProcessSSHRunner: SSHRunner {
 
     func stream(arguments: [String]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            let job = Job(executable: executable, arguments: arguments)
+            let job = Job(executable: executable, arguments: fullArguments(arguments))
             let task = Task.detached {
                 do {
                     try job.start()
