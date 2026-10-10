@@ -1,10 +1,9 @@
-Services is easier to scan with collapsible panels and sortable containers.
+Mute stopped-container alerts during planned maintenance.
 
-- Prometheus targets and Containers start collapsed. Expand or collapse each independently with an animated disclosure arrow.
-- Target health and container summaries stay visible in both states, including recently observed and stopped counts.
-- Click Name, CPU, Memory, or State to sort containers; click again to reverse. The active header shows the direction.
-- CPU and memory start highest first. Missing readings stay last in either direction, and equal readings use a stable name order.
-- State starts with stopped and stale containers. Sorting continues through searches, refreshes, and host changes while Services remains open.
+- In Services, use a container's alert menu to mute for one hour, until it stops and is observed running again, or indefinitely. Unmute from the same menu.
+- Mutes persist per host and container, suppress the stopped alert from fleet health and notifications, and update immediately in the interface.
+- Muting records a mute action rather than reporting a false recovery. Timed mutes expire after a successful fresh container check.
+- Containers that stop reporting remain in Services, so mute controls stay available even without SSH inventory.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.
