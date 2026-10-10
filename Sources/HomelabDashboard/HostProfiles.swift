@@ -170,7 +170,7 @@ final class AppModel {
     var colorScheme: ColorScheme? { monitors[0].colorScheme }
 
     init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true,
-         runner: any SSHRunner = ProcessSSHRunner()) {
+         runner: any SSHRunner = ProcessSSHRunner.standard) {
         self.defaults = defaults; self.session = session; self.runner = runner; autoStart = startImmediately
         notifications = AlertNotifications(defaults: defaults)
         let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
