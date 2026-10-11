@@ -6,7 +6,7 @@ CPU and network rates use five-minute averages. Network rates sum interfaces exc
 
 After a failed refresh the app retains the last snapshot and marks it unavailable. Missing metrics render as `—`; stale targets render as Unknown. No successful snapshot is reported as healthy when the configured host or container exporter is unavailable. History refreshes every two minutes, separately from current readings. Activity is kept in memory for this session (up to 50 events); the chart's history comes from Prometheus.
 
-Alerts are categorized as Connection, Monitoring, Scrape, Resource, DNS, Container, or Service. CPU and memory alert at 90%; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
+Alerts are categorized as Connection, Monitoring, Scrape, Resource, DNS, Container, or Service. CPU and memory alert at 90% and CPU temperature at 75°C; disk uses the selected threshold. Resource alerts clear two percentage points below their threshold to reduce flapping. Stable alert IDs prevent changing percentages from producing repeated activity or notifications. An unavailable source cannot establish resource/DNS recovery. The first snapshot is a notification baseline, not a notification burst.
 
 System notifications are off by default. Enable them in Settings and allow the macOS permission prompt. New and resolved alerts then produce one notification per host change batch; unchanged alerts are quiet. Failed delivery/denied permission is shown in Settings. Notifications from the bare Swift executable are disabled; use the built app bundle. The app restarts a container only when you press Restart and confirm. Scrape URLs and scrape error text are deliberately excluded from the decoded target model because they can contain access tokens.
 
@@ -19,3 +19,9 @@ This is a reachability check from this Mac, not proof that every feature works. 
 ## Container uptime
 
 The Containers table shows each container's uptime, read from cAdvisor's `container_start_time_seconds`. A container whose uptime keeps resetting is restarting. Stopped containers show no uptime.
+
+## Temperatures
+
+CPU temperature comes from the node exporter's `node_thermal_zone_temp` for the `cpu-thermal` zone, selected with the same exact job and instance labels as the other host metrics. A host whose exporter reports no thermal zone shows `—` and never alerts. The alert is a Resource alert at 75°C (Raspberry Pi firmware starts throttling at 80°C) and clears at 73°C, like the other resource alerts. A missing reading neither raises nor resolves it.
+
+Drive temperatures come from `node_hwmon_temp_celsius` for chips whose name starts with `nvme`, using the hottest sensor of each drive. Only Heimdal reports any today. They are shown on Overview and are display only: there is no drive temperature alert. If that query fails, Overview says the drive temperatures could not be read; the rest of the snapshot is unaffected.

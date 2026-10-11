@@ -87,6 +87,8 @@ final class HostMonitor {
     private(set) var inventory: [DockerContainer] = []
     private(set) var inventoryError: String?
     private(set) var probeResults: [String: ProbeResult] = [:]
+    private(set) var driveTemperatures: [DriveTemperature] = []
+    private(set) var driveTemperatureError: String?
     var actionError: String?
     var now = Date()
 
@@ -105,6 +107,9 @@ final class HostMonitor {
     @ObservationIgnored private var containerWatch = ContainerWatch()
     @ObservationIgnored private var probeTracker = ProbeTracker()
     private var containerAlertMutes: ContainerAlertMutes
+
+    /// Raspberry Pi firmware starts throttling at 80°C, so warn a little earlier.
+    static let cpuTemperatureLimit = 75.0
 
     var colorScheme: ColorScheme? {
         appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
@@ -158,6 +163,13 @@ final class HostMonitor {
             for target in targets where target.state(at: now) != .up {
                 add("scrape-" + target.id, .scrape, "\(ServiceLinks.title(for: target.job)): scrape \(target.state(at: now).rawValue.lowercased()).")
             }
+            if nodeIsFresh, let temperature = metrics.cpuTemperature {
+                let trigger = resourceActive.contains("cputemp") ? Self.cpuTemperatureLimit - 2 : Self.cpuTemperatureLimit
+                if temperature >= trigger {
+                    resourceActive.insert("cputemp")
+                    add("resource-cputemp", .resource, "CPU temperature is \(Int(temperature.rounded()))°C (threshold \(Int(Self.cpuTemperatureLimit))°C).")
+                } else { resourceActive.remove("cputemp") }
+            }
             if targets.isEmpty { add("no-targets", .monitoring, profile.showAllTargets ? "Prometheus has no active scrape targets." : "No scrape targets match this host profile.") }
             if !nodeIsFresh { add("node-missing", .monitoring, "Selected host metrics are unavailable or stale.") }
             if metrics.cpu == nil || metrics.memoryPercent == nil || metrics.diskPercent == nil {
@@ -194,7 +206,8 @@ final class HostMonitor {
             // Without fresh container data nothing can show that the container is back.
             if alert.kind == .container { return !containerIsFresh }
             if alert.kind == .resource {
-                let value = alert.id == "resource-disk" ? metrics.diskPercent : alert.id == "resource-cpu" ? metrics.cpu : metrics.memoryPercent
+                let value = alert.id == "resource-disk" ? metrics.diskPercent : alert.id == "resource-cpu" ? metrics.cpu
+                    : alert.id == "resource-cputemp" ? metrics.cpuTemperature : metrics.memoryPercent
                 return !nodeIsFresh || value == nil
             }
             return false
@@ -352,6 +365,16 @@ final class HostMonitor {
                     piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
                 }
             }
+            do {
+                let series = try await client.query(MetricsQueries.driveTemperatures(instance: instance, job: profile.nodeJob))
+                try Task.checkCancellation()
+                guard revision == generation else { return }
+                driveTemperatures = MetricsQueries.decodeDriveTemperatures(series); driveTemperatureError = nil
+            } catch {
+                guard !Task.isCancelled, revision == generation else { return }
+                driveTemperatures = []
+                driveTemperatureError = "Drive temperatures could not be read."
+            }
             if containerIsFresh { containerAlertMutes.updateRunning(containers, at: now) }
             evaluateAlerts()
             if diskHistoryFetched == nil || now.timeIntervalSince(diskHistoryFetched!) >= 600 {
@@ -461,6 +484,10 @@ enum DisplayFormat {
     static func bytes(_ value: Double?) -> String {
         guard let value, value >= 0, value < Double(Int64.max) else { return "—" }
         return ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .binary)
+    }
+    static func temperature(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "—" }
+        return String(format: "%.1f°C", value)
     }
     static func uptime(boot: Double?, now: Date) -> String {
         guard let boot, boot > 0, boot <= now.timeIntervalSince1970 else { return "—" }

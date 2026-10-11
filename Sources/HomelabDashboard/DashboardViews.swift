@@ -70,6 +70,18 @@ struct OverviewView: View {
                                fraction: model.metrics.diskPercent, color: (model.metrics.diskPercent ?? 0) >= model.diskThreshold ? .orange : .teal)
                     MetricCard(title: "Network", symbol: "network", value: "↓ \(DisplayFormat.bytes(model.metrics.receive))/s",
                                detail: "↑ \(DisplayFormat.bytes(model.metrics.transmit))/s · physical + tailnet", fraction: nil, color: .teal)
+                    MetricCard(title: "CPU temperature", symbol: "thermometer.medium", value: DisplayFormat.temperature(model.metrics.cpuTemperature),
+                               detail: model.metrics.cpuTemperature == nil ? "No thermal sensor reported by this host's exporter"
+                                   : "\(Int(HostMonitor.cpuTemperatureLimit))°C alert · \(model.nodeIsFresh ? "live" : "last known")",
+                               fraction: model.metrics.cpuTemperature,
+                               color: (model.metrics.cpuTemperature ?? 0) >= HostMonitor.cpuTemperatureLimit ? .orange : .mint)
+                    if !model.driveTemperatures.isEmpty || model.driveTemperatureError != nil {
+                        MetricCard(title: "Drive temperature", symbol: "internaldrive.fill",
+                                   value: DisplayFormat.temperature(model.driveTemperatures.map(\.celsius).max()),
+                                   detail: model.driveTemperatureError
+                                       ?? model.driveTemperatures.map { "\($0.name) \(DisplayFormat.temperature($0.celsius))" }.joined(separator: " · "),
+                                   fraction: model.driveTemperatures.map(\.celsius).max(), color: .mint)
+                    }
                 }
                 HStack {
                     Label("Uptime \(DisplayFormat.uptime(boot: model.metrics.bootTime, now: model.now))", systemImage: "clock")

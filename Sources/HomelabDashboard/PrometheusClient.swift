@@ -105,6 +105,8 @@ struct HostMetrics: Sendable {
     var receive: Double?
     var transmit: Double?
     var bootTime: Double?
+    /// The SoC thermal zone in degrees Celsius; nil on hosts whose exporter does not report one.
+    var cpuTemperature: Double?
 
     static func decode(_ series: [Series]) throws -> Self {
         var values: [String: Double] = [:]
@@ -117,8 +119,14 @@ struct HostMetrics: Sendable {
                     memoryUsed: values["memory_used"], memoryTotal: values["memory_total"],
                     diskPercent: values["disk"], diskAvailable: values["disk_available"],
                     diskTotal: values["disk_total"], receive: values["receive"],
-                    transmit: values["transmit"], bootTime: values["boot"])
+                    transmit: values["transmit"], bootTime: values["boot"], cpuTemperature: values["cpu_temp"])
     }
+}
+
+struct DriveTemperature: Equatable, Identifiable, Sendable {
+    let name: String
+    let celsius: Double
+    var id: String { name }
 }
 
 struct HistoryPoint: Identifiable, Sendable {
@@ -150,7 +158,8 @@ enum MetricsQueries {
             ("disk_total", "node_filesystem_size_bytes{\(disk)}"),
             ("receive", "sum(rate(node_network_receive_bytes_total{\(network)}[5m]))"),
             ("transmit", "sum(rate(node_network_transmit_bytes_total{\(network)}[5m]))"),
-            ("boot", "node_boot_time_seconds{\(node)}")
+            ("boot", "node_boot_time_seconds{\(node)}"),
+            ("cpu_temp", "max(node_thermal_zone_temp{\(node),type=\"cpu-thermal\"})")
         ]
     }
     static func host(instance: String, job: String = "node-exporter") -> String {
@@ -158,6 +167,16 @@ enum MetricsQueries {
     }
     static func history(instance: String, job: String = "node-exporter") -> String {
         expressions(instance: instance, job: job).prefix(2).map { tagged($0.1, $0.0) }.joined(separator: " or ")
+    }
+    /// The hottest sensor of each NVMe drive. Other hwmon chips (SoC, ADC) are deliberately left out.
+    static func driveTemperatures(instance: String, job: String = "node-exporter") -> String {
+        "max by (chip) (node_hwmon_temp_celsius{job=\(quote(job)),instance=\(quote(instance)),chip=~\"nvme.*\"})"
+    }
+    static func decodeDriveTemperatures(_ series: [Series]) -> [DriveTemperature] {
+        series.compactMap { item in
+            guard let chip = item.metric["chip"], let value = item.value?.value else { return nil }
+            return DriveTemperature(name: chip.hasPrefix("nvme_") ? String(chip.dropFirst(5)) : chip, celsius: value)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     static var containers: String { containers(instance: "cadvisor:8080") }
     static func containers(instance: String, job: String = "cadvisor") -> String {

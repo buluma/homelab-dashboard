@@ -23,6 +23,8 @@ struct FleetView: View {
                                     reading("Memory", monitor.metrics.memoryPercent)
                                     Spacer()
                                     reading("Disk", monitor.metrics.diskPercent)
+                                    Spacer()
+                                    reading("Temp", text: DisplayFormat.temperature(monitor.metrics.cpuTemperature))
                                 }
                                 Text(monitor.nodeIsFresh ? "Live host metrics" : monitor.lastUpdated == nil ? "Waiting for metrics" : "Last known metrics")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -48,9 +50,12 @@ struct FleetView: View {
         }
     }
     private func reading(_ title: String, _ value: Double?) -> some View {
+        reading(title, text: DisplayFormat.percent(value))
+    }
+    private func reading(_ title: String, text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(DisplayFormat.percent(value)).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(text).font(.title3.weight(.semibold)).monospacedDigit()
         }
     }
 }
