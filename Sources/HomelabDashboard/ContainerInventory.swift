@@ -7,6 +7,19 @@ struct DockerContainer: Identifiable, Equatable, Sendable {
     let state: String
     let status: String
     var id: String { name }
+    var health: ContainerHealth? { ContainerHealth(status: status) }
+}
+
+/// A container's own health check, as `docker ps` prints it at the end of the status ("Up 2 days (healthy)").
+enum ContainerHealth: Equatable, Sendable {
+    case healthy, unhealthy, starting
+
+    init?(status: String) {
+        if status.hasSuffix("(healthy)") { self = .healthy }
+        else if status.hasSuffix("(unhealthy)") { self = .unhealthy }
+        else if status.hasSuffix("(health: starting)") { self = .starting }
+        else { return nil }
+    }
 }
 
 extension DockerSSH {
@@ -38,18 +51,21 @@ struct ContainerRow: Identifiable, Equatable {
     let cpu: Double?
     let memory: Double?
     let lastSeen: Date?
+    var started: Date? = nil
     var id: String { name }
     var isRunning: Bool? { state.map { $0 == "running" } }
+    var health: ContainerHealth? { status.flatMap { ContainerHealth(status: $0) } }
 
     static func merge(inventory: [DockerContainer], observed: [ContainerObservation]) -> [ContainerRow] {
         let seen = Dictionary(observed.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var rows = inventory.map { container in
             ContainerRow(name: container.name, image: container.image, state: container.state, status: container.status,
-                         cpu: seen[container.name]?.cpu, memory: seen[container.name]?.memory, lastSeen: seen[container.name]?.lastSeen)
+                         cpu: seen[container.name]?.cpu, memory: seen[container.name]?.memory, lastSeen: seen[container.name]?.lastSeen,
+                         started: seen[container.name]?.started)
         }
         let known = Set(inventory.map(\.name))
         rows += observed.filter { !known.contains($0.name) }.map {
-            ContainerRow(name: $0.name, image: nil, state: nil, status: nil, cpu: $0.cpu, memory: $0.memory, lastSeen: $0.lastSeen)
+            ContainerRow(name: $0.name, image: nil, state: nil, status: nil, cpu: $0.cpu, memory: $0.memory, lastSeen: $0.lastSeen, started: $0.started)
         }
         // Running first, stopped last; unknown state sorts with running since cAdvisor only reports live containers.
         return rows.sorted { sortKey($0) < sortKey($1) }

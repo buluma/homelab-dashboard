@@ -88,6 +88,8 @@ struct ContainerObservation: Identifiable, Sendable {
     let lastSeen: Date
     let cpu: Double?
     let memory: Double?
+    /// When the container last started, which exposes restarts and crash loops. Nil when cAdvisor did not report it.
+    var started: Date? = nil
     var id: String { name }
     func isRecent(at now: Date) -> Bool { now.timeIntervalSince(lastSeen) < 90 }
 }
@@ -163,7 +165,8 @@ enum MetricsQueries {
         return [
             tagged("max by (name) (container_last_seen{\(selector)})", "seen"),
             tagged("sum by (name) (rate(container_cpu_usage_seconds_total{\(selector)}[5m])) * 100", "cpu"),
-            tagged("max by (name) (container_memory_working_set_bytes{\(selector)})", "memory")
+            tagged("max by (name) (container_memory_working_set_bytes{\(selector)})", "memory"),
+            tagged("max by (name) (container_start_time_seconds{\(selector)})", "started")
         ].joined(separator: " or ")
     }
 
@@ -177,7 +180,8 @@ enum MetricsQueries {
         return grouped.compactMap { name, values in
             guard let seen = values["seen"] else { return nil }
             return ContainerObservation(name: name, lastSeen: Date(timeIntervalSince1970: seen),
-                                        cpu: values["cpu"], memory: values["memory"])
+                                        cpu: values["cpu"], memory: values["memory"],
+                                        started: values["started"].map { Date(timeIntervalSince1970: $0) })
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

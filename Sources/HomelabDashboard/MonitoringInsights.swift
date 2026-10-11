@@ -3,7 +3,7 @@ import UserNotifications
 import Observation
 
 struct MonitorAlert: Identifiable, Equatable, Sendable {
-    enum Kind: String, Sendable { case connection = "Connection", monitoring = "Monitoring", scrape = "Scrape", resource = "Resource", dns = "DNS", container = "Container" }
+    enum Kind: String, Sendable { case connection = "Connection", monitoring = "Monitoring", scrape = "Scrape", resource = "Resource", dns = "DNS", container = "Container", service = "Service" }
     let id: String
     let kind: Kind
     let message: String

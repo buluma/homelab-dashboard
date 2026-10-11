@@ -35,7 +35,7 @@ struct ConnectionBanner: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Retry") { Task { await model.refresh() } }.buttonStyle(.glass)
+                Button("Retry") { Task { await model.refreshAll() } }.buttonStyle(.glass)
                     .disabled(model.isRefreshing)
             }
             .padding(16).background(.orange.opacity(0.1), in: .rect(cornerRadius: 14))
@@ -160,7 +160,7 @@ struct OverviewView: View {
             }
             GlassEffectContainer(spacing: 18) {
                 HStack(spacing: 12) {
-                    Button { Task { await model.refresh() } } label: {
+                    Button { Task { await model.refreshAll() } } label: {
                         Label(model.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise").padding(6)
                     }
                     .buttonStyle(.glass).disabled(model.isRefreshing)
@@ -240,6 +240,11 @@ struct ServicesView: View {
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
         return containerSort?.sorted(rows, at: model.now, sourceLive: containerSourceLive) ?? rows
     }
+    private var serviceSummary: String {
+        let results = model.profile.dashboardLinks.compactMap { model.probeResults[$0.id] }
+        guard !results.isEmpty else { return "Checking…" }
+        return "\(results.filter(\.isUp).count)/\(results.count) responding"
+    }
     private var containerSourceLive: Bool {
         model.containerIsFresh
     }
@@ -296,8 +301,38 @@ struct ServicesView: View {
                                 }
                             }
                         }
-                        Text("Quick links open the configured dashboards. A link is not a health check.")
+                        Text("Quick links open the configured dashboards. Each address is also checked over HTTP below.")
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("Service checks").font(.headline)
+                            Spacer()
+                            Text(serviceSummary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("A service is up when it answers over HTTP with anything below 500, including a login page. It is down after two failed checks in a row. This tests that something is listening, not that every feature works.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(model.profile.dashboardLinks) { link in
+                            let result = model.probeResults[link.id]
+                            HStack(spacing: 14) {
+                                Circle().fill(result.map { $0.isUp ? Color.green : Color.red } ?? Color.gray).frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(link.title).font(.subheadline.weight(.medium))
+                                    Text(link.address).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                Spacer()
+                                if let latency = result?.latency {
+                                    Text("\(Int((latency * 1000).rounded())) ms").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                                Text(result.map { $0.isUp ? "HTTP \($0.statusCode ?? 0)" : ($0.detail ?? "Down") } ?? "Checking…")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(result?.isUp == false ? Color.red : Color.primary)
+                                    .frame(width: 150, alignment: .trailing)
+                            }
+                            if link.id != model.profile.dashboardLinks.last?.id { Divider() }
+                        }
                     }
                 }
                 }
@@ -337,7 +372,7 @@ struct ServicesView: View {
                 Panel {
                     DisclosureGroup(isExpanded: $containersExpanded.animation(.easeInOut(duration: 0.2))) {
                         VStack(alignment: .leading, spacing: 16) {
-                            Text("cAdvisor reports activity and resource use. Docker health checks are not available through these metrics. CPU is measured as a percentage of one core.")
+                            Text("cAdvisor reports activity, resource use and start time. Docker health checks appear for containers that define one when this host has an SSH target. CPU is measured as a percentage of one core.")
                                 .font(.caption).foregroundStyle(.secondary)
                             if filteredContainers.isEmpty {
                                 Text(search.isEmpty ? (model.profile.containerInstance.isEmpty ? "Container monitoring is not configured for this host." : "No container observations available.") : "No matching containers.").foregroundStyle(.secondary)
@@ -352,6 +387,7 @@ struct ServicesView: View {
                                 sortHeader(.name).frame(maxWidth: .infinity, alignment: .leading)
                                 sortHeader(.cpu).frame(width: 70, alignment: .trailing)
                                 sortHeader(.memory).frame(width: 95, alignment: .trailing)
+                                Text("UPTIME").frame(width: 70, alignment: .trailing)
                                 sortHeader(.state).frame(width: 80, alignment: .trailing)
                                 Color.clear.frame(width: 190, height: 1)
                             }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -361,6 +397,8 @@ struct ServicesView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     Text(DisplayFormat.percent(container.cpu)).frame(width: 70, alignment: .trailing)
                                     Text(DisplayFormat.bytes(container.memory)).frame(width: 95, alignment: .trailing)
+                                    Text(DisplayFormat.uptime(boot: container.isRunning == false ? nil : container.started?.timeIntervalSince1970, now: model.now))
+                                        .frame(width: 70, alignment: .trailing)
                                     Text(stateLabel(container))
                                         .foregroundStyle(stateIsNormal(container) ? Color.secondary : Color.orange)
                                         .help(container.status ?? "")

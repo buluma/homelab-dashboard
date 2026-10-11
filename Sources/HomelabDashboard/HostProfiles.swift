@@ -261,15 +261,15 @@ final class AppModel {
     func refresh() async {
         if page == .fleet {
             await withTaskGroup(of: Void.self) { group in
-                for monitor in monitors { group.addTask { await monitor.refresh() } }
+                for monitor in monitors { group.addTask { await monitor.refreshAll() } }
             }
         } else if page == .services {
             // The container list comes over SSH, so only this page pays for it.
             let monitor = selected
-            async let metrics: Void = monitor.refresh()
+            async let metrics: Void = monitor.refreshAll()
             async let containers: Void = monitor.refreshInventory()
             _ = await (metrics, containers)
-        } else { await selected.refresh() }
+        } else { await selected.refreshAll() }
     }
     private func wireNotifications(_ monitor: HostMonitor) {
         monitor.onAlertChanges = { [weak self, weak monitor] changes in

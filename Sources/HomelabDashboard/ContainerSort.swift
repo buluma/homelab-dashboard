@@ -2,12 +2,13 @@ import Foundation
 
 extension ContainerRow {
     func stateIsNormal(at now: Date, sourceLive: Bool) -> Bool {
-        if let isRunning { return isRunning }
+        if let isRunning { return isRunning && health != .unhealthy }
         return sourceLive && lastSeen.map { now.timeIntervalSince($0) < 90 } == true
     }
 
     func stateLabel(at now: Date, sourceLive: Bool) -> String {
-        state?.capitalized ?? (stateIsNormal(at: now, sourceLive: sourceLive) ? "Observed" : "Stale")
+        if isRunning == true, let health, health != .healthy { return health == .unhealthy ? "Unhealthy" : "Starting" }
+        return state?.capitalized ?? (stateIsNormal(at: now, sourceLive: sourceLive) ? "Observed" : "Stale")
     }
 }
 

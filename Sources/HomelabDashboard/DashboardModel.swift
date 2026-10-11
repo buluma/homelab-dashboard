@@ -86,6 +86,7 @@ final class HostMonitor {
     private(set) var restarting: Set<String> = []
     private(set) var inventory: [DockerContainer] = []
     private(set) var inventoryError: String?
+    private(set) var probeResults: [String: ProbeResult] = [:]
     var actionError: String?
     var now = Date()
 
@@ -102,6 +103,7 @@ final class HostMonitor {
     @ObservationIgnored private var resourceActive: Set<String> = []
     @ObservationIgnored private var lastLiveAlerts: [MonitorAlert] = []
     @ObservationIgnored private var containerWatch = ContainerWatch()
+    @ObservationIgnored private var probeTracker = ProbeTracker()
     private var containerAlertMutes: ContainerAlertMutes
 
     var colorScheme: ColorScheme? {
@@ -171,6 +173,10 @@ final class HostMonitor {
                         "\(stopped.name) stopped unexpectedly, last seen \(formatter.localizedString(for: stopped.lastSeen, relativeTo: now)).")
                 }
             }
+            for link in profile.dashboardLinks where probeTracker.isDown(link.id) {
+                let detail = probeTracker.result(for: link.id)?.detail
+                add("service-" + link.id, .service, "\(link.title) is not responding" + (detail.map { ": \($0)." } ?? "."))
+            }
             if piHoleConfigured {
                 if !piHoleIsFresh { add("pihole-missing", .monitoring, piHoleError ?? "Pi-hole statistics are unavailable or stale; DNS health is unknown.") }
                 else if piHoleMetrics.blocking == false { add("pihole-blocking", .dns, "Pi-hole reports DNS blocking disabled.") }
@@ -198,7 +204,7 @@ final class HostMonitor {
         activeAlerts = result
         let rawChanges = alertTracker.update(tracked)
         let changes = AlertChanges(raised: rawChanges.raised, resolved: rawChanges.resolved.filter { alert in
-            guard alert.kind == .container else { return true }
+            guard alert.id.hasPrefix("container-stopped-") else { return true }
             return !isContainerAlertMuted(String(alert.id.dropFirst("container-stopped-".count)))
         }, isBaseline: rawChanges.isBaseline)
         for alert in changes.resolved { record("Resolved: \(alert.message)") }
@@ -277,13 +283,38 @@ final class HostMonitor {
         isRefreshing = false
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh()
+                await self?.refreshAll()
                 do { try await Task.sleep(for: .seconds(self?.interval ?? 30)) } catch { return }
             }
         }
     }
     func stopPolling() {
         pollTask?.cancel(); clockTask?.cancel()
+    }
+
+    /// Metrics and service probes together. Probes use plain HTTP to the linked services, so they run beside the
+    /// Prometheus query rather than after it and are not lost when Prometheus is unreachable.
+    func refreshAll() async {
+        async let probes: Void = refreshProbes()
+        await refresh()
+        await probes
+    }
+
+    /// Checks every linked service over HTTP. Results are shown even before the first snapshot; alerts need a fresh one.
+    func refreshProbes() async {
+        let targets = profile.dashboardLinks.compactMap { link in link.url.map { (link.id, $0) } }
+        guard !targets.isEmpty else { return }
+        let prober = ServiceProber(session: session)
+        let results = await withTaskGroup(of: (String, ProbeResult).self) { group in
+            for (id, url) in targets { group.addTask { (id, await prober.probe(url)) } }
+            var collected: [String: ProbeResult] = [:]
+            for await (id, result) in group { collected[id] = result }
+            return collected
+        }
+        guard !Task.isCancelled else { return }
+        for (id, result) in results { probeTracker.record(result, for: id) }
+        probeResults = results
+        if !isRefreshing { evaluateAlerts() }
     }
 
     func refresh() async {
