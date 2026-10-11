@@ -179,6 +179,8 @@ struct TrayView: View {
                     trayMetric("Memory", DisplayFormat.percent(monitor.metrics.memoryPercent))
                     Spacer()
                     trayMetric("Disk", DisplayFormat.percent(monitor.metrics.diskPercent))
+                    Spacer()
+                    trayMetric("Temp", DisplayFormat.temperature(monitor.metrics.cpuTemperature))
                 }
                 Text(monitor.nodeIsFresh ? "Live host metrics" : "Last known host metrics")
                     .font(.caption2).foregroundStyle(.secondary)
