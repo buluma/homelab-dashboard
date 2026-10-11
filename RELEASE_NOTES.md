@@ -1,10 +1,9 @@
-Check that your linked services actually answer, and see more about each container.
+Keep an eye on how hot your hosts run.
 
-- Services now has a Service checks panel. Every dashboard link is checked over HTTP at each poll, showing status, response time and the reason when it is down.
-- A service counts as up for any response below 500, so a login page is fine. Two failed checks in a row raise a Service alert, which uses the same tray, Fleet and notification paths as other alerts and resolves when the service answers again.
-- Service alerts are only raised while the host's metrics are fresh, and an outage never marks one as resolved.
-- Containers show uptime from cAdvisor, so restart loops are visible.
-- Containers with a Docker health check show Healthy, Unhealthy or Starting when the host has an SSH target. Unhealthy containers sort with the stopped ones. Health is display only, not an alert.
+- CPU temperature now shows on Overview and as a Temp reading on every Fleet card, read from each host's existing node exporter.
+- A Resource alert is raised when the CPU reaches 75°C and clears at 73°C. A host with no thermal sensor shows a dash and never alerts.
+- Overview shows NVMe drive temperatures on hosts that report them, currently Heimdal. Drive temperatures are display only; there is no drive alert.
+- If the drive temperatures cannot be read, Overview says so and the rest of the host's metrics are unaffected.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.
