@@ -1,7 +1,7 @@
 # Features
 
 - **Navigation:** toolbar Back/Forward arrows and ⌘[ / ⌘] restore both page and host. History lasts for the current session; a new selection after going back clears forward history.
-- **Fleet:** all hosts on one page, with CPU/memory/disk/temperature readings, explicit freshness, categorized alerts, and a shortcut to each host. Fleet Refresh refreshes all hosts concurrently.
+- **Fleet:** all hosts on one page, with CPU/memory/disk/temperature readings, explicit freshness, a persisted "Last seen" time, categorized alerts, and a shortcut to each host. Fleet Refresh refreshes all hosts concurrently.
 - **Pi-hole:** query totals, blocked queries and percentage, plus API-reported blocking status from the `pihole` exporter. Missing or stale statistics stay unknown and do not imply DNS is down. Configure exact Pi-hole exporter job/instance labels in the host editor; the existing Pi-hole profile is migrated once.
 - **Disk trends:** seven days of retained root-disk history, an alert threshold line, growth/recovery rate, and approximate time to capacity. At least one hour and three samples are required for estimates. History refreshes every ten minutes and never replaces current readings after a failed history request.
 

@@ -163,7 +163,7 @@ struct TrayView: View {
                         Image(systemName: host.health.symbol).foregroundStyle(host.health.color)
                         Text(host.profile.name)
                         Spacer()
-                        Text(host.health.rawValue).font(.caption).foregroundStyle(.secondary)
+                        Text("\(host.health.rawValue) · \(host.lastSeenText)").font(.caption).foregroundStyle(.secondary)
                         if host.profile.id == model.selectedID { Image(systemName: "checkmark") }
                     }
                 }.buttonStyle(.plain)
@@ -172,6 +172,7 @@ struct TrayView: View {
             Text(monitor.profile.name).font(.headline)
             Text(monitor.health.rawValue).foregroundStyle(monitor.health.color)
             Text(monitor.statusDetail).font(.caption).foregroundStyle(.secondary)
+            Text(monitor.lastSeenText).font(.caption).foregroundStyle(.secondary)
             if monitor.lastUpdated != nil {
                 HStack {
                     trayMetric("CPU", DisplayFormat.percent(monitor.metrics.cpu))

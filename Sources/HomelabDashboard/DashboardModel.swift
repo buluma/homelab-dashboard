@@ -80,6 +80,8 @@ final class HostMonitor {
     @ObservationIgnored var onAlertChanges: ((AlertChanges) -> Void)?
     private(set) var activity: [ActivityEvent] = []
     private(set) var lastUpdated: Date?
+    /// Last successful snapshot, kept across launches so a host that is already down when the app starts still shows when it was last reachable.
+    private(set) var lastSeen: Date?
     private(set) var error: String?
     private(set) var historyError: String?
     private(set) var isRefreshing = false
@@ -233,6 +235,8 @@ final class HostMonitor {
         if lastUpdated == nil { return error == nil ? "Connecting over your tailnet…" : "No snapshot yet" }
         return isStale ? "Last known data · \(lastUpdated!.formatted(date: .omitted, time: .shortened))" : "\(upCount)/\(targets.count) scrape targets up · \(observedCount) containers observed"
     }
+    var lastSeenText: String { DisplayFormat.lastSeen(lastSeen, now: now) }
+    private static func lastSeenKey(_ id: UUID) -> String { "lastSeen." + id.uuidString }
     var docker: DockerSSH? { profile.sshTarget.map { DockerSSH(target: $0, runner: runner) } }
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
@@ -245,6 +249,7 @@ final class HostMonitor {
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
+        lastSeen = defaults.object(forKey: Self.lastSeenKey(profile.id)) as? Date
         interval = max(15, min(120, defaults.object(forKey: "pollInterval") as? Double ?? 30))
         diskThreshold = max(50, min(99, defaults.object(forKey: "diskThreshold") as? Double ?? 80))
         accent = Accent(rawValue: defaults.string(forKey: "accent") ?? "") ?? .blue
@@ -351,6 +356,8 @@ final class HostMonitor {
             targets = newTargets.filter { profile.showAllTargets || ($0.job == profile.nodeJob && $0.instance == profile.nodeInstance) || ($0.job == profile.piHoleJob && $0.instance == profile.piHoleInstance) || (!profile.containerInstance.isEmpty && $0.job == profile.containerJob && $0.instance == profile.containerInstance) }
             containers = MetricsQueries.decodeContainers(containerSeries)
             now = Date(); lastUpdated = now; error = nil
+            lastSeen = now
+            defaults.set(now, forKey: Self.lastSeenKey(profile.id))
             if first { record("Connected to \(profile.name) monitoring.") }
             if recovered { record("Connection restored.") }
             if piHoleConfigured {
@@ -488,6 +495,10 @@ enum DisplayFormat {
     static func temperature(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "—" }
         return String(format: "%.1f°C", value)
+    }
+    static func lastSeen(_ date: Date?, now: Date) -> String {
+        guard let date else { return "Never seen" }
+        return "Last seen " + RelativeDateTimeFormatter().localizedString(for: date, relativeTo: now)
     }
     static func uptime(boot: Double?, now: Date) -> String {
         guard let boot, boot > 0, boot <= now.timeIntervalSince1970 else { return "—" }

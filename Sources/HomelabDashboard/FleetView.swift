@@ -29,6 +29,7 @@ struct FleetView: View {
                                 Text(monitor.nodeIsFresh ? "Live host metrics" : monitor.lastUpdated == nil ? "Waiting for metrics" : "Last known metrics")
                                     .font(.caption).foregroundStyle(.secondary)
                                 Text(monitor.statusDetail).font(.caption).foregroundStyle(.secondary)
+                                Text(monitor.lastSeenText).font(.caption).foregroundStyle(.secondary)
                                 if monitor.activeAlerts.isEmpty {
                                     Label(monitor.health == .waiting ? "Connecting…" : "No active alerts", systemImage: monitor.health.symbol).font(.caption)
                                 } else {

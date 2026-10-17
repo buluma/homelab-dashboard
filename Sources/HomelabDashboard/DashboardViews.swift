@@ -209,6 +209,8 @@ struct OverviewView: View {
                 Text(model.isStale ? "Last snapshot" : "Updated")
                 Text(date, style: .relative)
                 Text("ago")
+            } else if model.lastSeen != nil {
+                Text(model.lastSeenText)
             } else { Text("Not connected") }
         }
     }
