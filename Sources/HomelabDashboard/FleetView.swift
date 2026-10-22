@@ -35,6 +35,7 @@ struct FleetView: View {
                                 } else {
                                     ForEach(monitor.activeAlerts.prefix(3)) { alert in
                                         Text("\(alert.kind.rawValue) · \(alert.message)").font(.caption).foregroundStyle(.orange)
+                                        DismissContainerStopButton(model: monitor, alert: alert)
                                     }
                                     if monitor.activeAlerts.count > 3 { Text("+\(monitor.activeAlerts.count - 3) more alerts").font(.caption) }
                                 }

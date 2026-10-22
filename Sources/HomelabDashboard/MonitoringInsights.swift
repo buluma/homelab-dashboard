@@ -7,6 +7,10 @@ struct MonitorAlert: Identifiable, Equatable, Sendable {
     let id: String
     let kind: Kind
     let message: String
+    var stoppedContainerName: String? {
+        guard kind == .container, id.hasPrefix("container-stopped-") else { return nil }
+        return String(id.dropFirst("container-stopped-".count))
+    }
 }
 
 struct AlertChanges: Sendable {
@@ -18,6 +22,8 @@ struct AlertChanges: Sendable {
 
 struct AlertTracker {
     private var previous: [String: MonitorAlert]?
+    /// Acknowledging an occurrence is not evidence of recovery.
+    mutating func dismiss(_ id: String) { previous?.removeValue(forKey: id) }
     mutating func update(_ alerts: [MonitorAlert]) -> AlertChanges {
         let current = Dictionary(alerts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let old = previous ?? [:]

@@ -276,6 +276,16 @@ final class HostMonitor {
         now = date
         if !isRefreshing { evaluateAlerts() }
     }
+    func dismissStoppedContainer(_ name: String) {
+        guard stoppedContainers.contains(where: { $0.name == name }) else { return }
+        containerWatch.dismiss(name, at: max(now, Date()))
+        stoppedContainers.removeAll { $0.name == name }
+        let id = "container-stopped-" + name
+        lastLiveAlerts.removeAll { $0.id == id }
+        alertTracker.dismiss(id)
+        record("Dismissed stopped alert for \(name).")
+        evaluateAlerts()
+    }
     func muteContainerAlert(_ name: String, duration: ContainerAlertMutes.Duration) {
         let isStopped = stoppedContainers.contains { $0.name == name }
             || inventory.contains { $0.name == name && $0.state != "running" }

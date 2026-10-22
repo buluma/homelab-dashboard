@@ -129,8 +129,12 @@ struct OverviewView: View {
                             Label("No active alerts", systemImage: "checkmark.circle").foregroundStyle(.green)
                         } else {
                             ForEach(model.activeAlerts) { alert in
-                                Label("\(alert.kind.rawValue) · \(alert.message)", systemImage: "exclamationmark.circle").font(.subheadline)
-                                    .foregroundStyle(model.health == .waiting ? Color.secondary : Color.orange)
+                                HStack {
+                                    Label("\(alert.kind.rawValue) · \(alert.message)", systemImage: "exclamationmark.circle").font(.subheadline)
+                                        .foregroundStyle(model.health == .waiting ? Color.secondary : Color.orange)
+                                    Spacer()
+                                    DismissContainerStopButton(model: model, alert: alert)
+                                }
                             }
                         }
                     }
@@ -470,6 +474,21 @@ struct ServicesView: View {
     }
 }
 
+struct DismissContainerStopButton: View {
+    var model: HostMonitor
+    var alert: MonitorAlert
+
+    var body: some View {
+        if let name = alert.stoppedContainerName {
+            Button("Dismiss this stop") { model.dismissStoppedContainer(name) }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Dismiss this occurrence. A new stop can alert after the container is observed running again.")
+                .accessibilityLabel("Dismiss this stop for \(name)")
+        }
+    }
+}
+
 private struct ContainerAlertMuteMenu: View {
     var model: HostMonitor
     var name: String
@@ -478,6 +497,10 @@ private struct ContainerAlertMuteMenu: View {
     var body: some View {
         HStack(spacing: 4) {
             Menu {
+                if model.stoppedContainers.contains(where: { $0.name == name }) {
+                    Button("Dismiss this stop") { model.dismissStoppedContainer(name) }
+                    Divider()
+                }
                 if isMuted {
                     Button("Unmute alert") { model.unmuteContainerAlert(name) }
                 } else {
