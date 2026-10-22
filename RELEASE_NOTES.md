@@ -1,7 +1,8 @@
-Show when each host was last seen.
+Dismiss individual stopped-container warnings without restarting the app.
 
-- Every host now shows a "Last seen" time on its Fleet card, in the menu bar panel and in the Overview header. It is the last time the host answered successfully, and a failed refresh never advances it.
-- The time is remembered across launches, so a host that is already down when the app starts still shows when it was last reachable. A host that has never answered shows "Never seen". Hosts start recording after this update, so a host that is currently down shows "Never seen" until it next answers.
+- “Dismiss this stop” is available beside stopped-container warnings in Overview, Fleet and the menu bar, and in the container alert menu in Services.
+- Dismissing clears only the current occurrence without reporting a recovery or muting future warnings. Once a newer fresh observation confirms the container is running, a later stop can alert again.
+- Cached observations cannot restore a dismissed warning. Other alerts remain active.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.
