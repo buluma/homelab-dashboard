@@ -187,9 +187,18 @@ struct TrayView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if monitor.health != .good {
-                ForEach(Array(monitor.alerts.prefix(3)), id: \.self) { alert in
-                    Label(alert, systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(monitor.health.color)
+                if monitor.activeAlerts.isEmpty {
+                    ForEach(Array(monitor.alerts.prefix(3)), id: \.self) { message in
+                        Label(message, systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(monitor.health.color)
+                    }
+                }
+                ForEach(Array(monitor.activeAlerts.prefix(3))) { alert in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(alert.message, systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(monitor.health.color)
+                        DismissContainerStopButton(model: monitor, alert: alert)
+                    }
                 }
             }
             ForEach([Page.fleet, .overview, .services]) { page in

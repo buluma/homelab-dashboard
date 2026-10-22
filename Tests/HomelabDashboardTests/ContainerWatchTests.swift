@@ -7,6 +7,16 @@ private let t0 = Date(timeIntervalSince1970: 1_000_000)
 private func seen(_ name: String, at date: Date) -> ContainerObservation { ContainerObservation(name: name, lastSeen: date, cpu: 1, memory: 1) }
 
 struct ContainerWatchTests {
+    @Test func dismissalIgnoresCachedObservationsAndRearmsAfterANewerObservation() {
+        var watch = ContainerWatch()
+        _ = watch.update(observed: [seen("job", at: t0)], now: t0)
+        #expect(watch.update(observed: [], now: t0 + 100).count == 1)
+        watch.dismiss("job", at: t0 + 100)
+        #expect(watch.update(observed: [seen("job", at: t0 + 50)], now: t0 + 101).isEmpty)
+        #expect(watch.update(observed: [], now: t0 + 300).isEmpty)
+        #expect(watch.update(observed: [seen("job", at: t0 + 310)], now: t0 + 310).isEmpty)
+        #expect(watch.update(observed: [], now: t0 + 410).map(\.name) == ["job"])
+    }
     @Test func theFirstSnapshotIsABaselineNotAnAlert() {
         var watch = ContainerWatch()
         #expect(watch.update(observed: [seen("a", at: t0), seen("b", at: t0)], now: t0).isEmpty)
@@ -238,6 +248,31 @@ private struct FailedRestartRunner: SSHRunner {
 }
 
 extension ContainerStoppedAlertTests {
+    @MainActor @Test func dismissalClearsOnlyThisStopWithoutReportingRecovery() async {
+        let monitor = makeMonitor()
+        ScriptedPrometheus.containers.withLock { $0 = [("job", 60), ("other", 60)] }
+        await monitor.refresh()
+        ScriptedPrometheus.containers.withLock { $0 = [] }
+        await monitor.refresh()
+        monitor.advanceClock(to: Date().addingTimeInterval(35))
+        #expect(stoppedAlerts(monitor).count == 2)
+        var changes: [AlertChanges] = []
+        monitor.onAlertChanges = { changes.append($0) }
+        monitor.dismissStoppedContainer("job")
+        #expect(stoppedAlerts(monitor).map(\.id) == ["container-stopped-other"])
+        #expect(!monitor.stoppedContainers.contains { $0.name == "job" })
+        #expect(!monitor.isContainerAlertMuted("job"))
+        #expect(changes.isEmpty)
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: job") })
+        ScriptedPrometheus.containers.withLock { $0 = nil }
+        await monitor.refresh()
+        ScriptedPrometheus.containers.withLock { $0 = [] }
+        await monitor.refresh()
+        monitor.advanceClock(to: Date().addingTimeInterval(35))
+        #expect(!stoppedAlerts(monitor).contains { $0.id == "container-stopped-job" })
+        #expect(stoppedAlerts(monitor).contains { $0.id == "container-stopped-other" })
+    }
+
     @MainActor @Test func failedRestartRetainsAnExistingStoppedAlert() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ScriptedPrometheus.self]
