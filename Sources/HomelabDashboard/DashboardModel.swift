@@ -197,8 +197,9 @@ final class HostMonitor {
             }
         }
         // An outage cannot prove that a resource or scrape alert has recovered.
+        let currentAlertIDs = Set(result.map(\.id))
         let retained = lastLiveAlerts.filter { alert in
-            guard !result.contains(where: { $0.id == alert.id }) else { return false }
+            guard !currentAlertIDs.contains(alert.id) else { return false }
             if alert.kind == .container, alert.id.hasPrefix("container-stopped-") {
                 let name = String(alert.id.dropFirst("container-stopped-".count))
                 if containerAlertMutes.isMuted(name, at: now) { return false }
