@@ -56,7 +56,7 @@ struct ActivityEvent: Identifiable {
 
 @MainActor @Observable
 final class HostMonitor {
-    let profile: HostProfile
+    private(set) var profile: HostProfile
     private(set) var endpoint: String
     private(set) var nodeInstance: String
     /// App-wide preferences, shared with every other monitor. Changed through `AppModel`.
@@ -310,6 +310,26 @@ final class HostMonitor {
     }
     func stopPolling() {
         pollTask?.cancel(); clockTask?.cancel()
+    }
+    /// Takes an edit that leaves the metric source alone (name, links, SSH target). The snapshot, history, activity and
+    /// alert state all still describe this host, so they are kept.
+    func apply(_ edited: HostProfile) {
+        let kept = Set(edited.dashboardLinks.map(\.id))
+        let removed = profile.dashboardLinks.map(\.id).filter { !kept.contains($0) }
+        let sshChanged = edited.sshTarget != profile.sshTarget
+        profile = edited
+        // A removed link has not recovered: its alert goes away without being reported as resolved.
+        for id in removed {
+            lastLiveAlerts.removeAll { $0.id == "service-" + id }
+            alertTracker.dismiss("service-" + id)
+            probeTracker.forget(id)
+            probeResults.removeValue(forKey: id)
+        }
+        // Docker state read from the previous target says nothing about the new one.
+        if sshChanged { inventory = []; inventoryError = nil }
+        evaluateAlerts()
+        // New links are checked now rather than at the next poll.
+        if pollTask != nil { startPolling() }
     }
     /// Deletes what this host keeps in preferences. Only for a host that is being removed, not one being edited.
     func forgetStoredState() {

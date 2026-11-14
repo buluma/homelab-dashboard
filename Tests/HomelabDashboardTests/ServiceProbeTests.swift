@@ -195,6 +195,53 @@ struct ServiceProbeTests {
         #expect(monitor.probeResults.count == 4, "results are still shown")
     }
 
+    @MainActor private func modelWithFailingServices() async throws -> (AppModel, HostMonitor, UserDefaults) {
+        let defaults = UserDefaults(suiteName: "probe-edit-\(UUID().uuidString)")!
+        defaults.set(try JSONEncoder().encode([HostProfile.controller]), forKey: "hostProfiles")
+        ProbeStub.replies.withLock { $0 = [3000: .status(502), 9000: .status(502), 8082: .status(200), 3001: .status(200)] }
+        let model = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH())
+        let monitor = model.selected
+        await monitor.refresh()
+        await monitor.refreshProbes()
+        await monitor.refreshProbes()
+        #expect(serviceAlerts(monitor).count == 2)
+        return (model, monitor, defaults)
+    }
+
+    @MainActor @Test func editingAHostKeepsItsSnapshotAlertsAndActivity() async throws {
+        let (model, monitor, defaults) = try await modelWithFailingServices()
+        let snapshot = monitor.lastUpdated
+        var edited = monitor.profile
+        edited.name = "Core"
+        edited.customLinks?.removeAll { $0.title == "Portainer" }
+        try model.save(edited)
+
+        #expect(model.selected === monitor, "the same metric source keeps its monitor")
+        #expect(monitor.profile.name == "Core")
+        #expect(monitor.lastUpdated == snapshot)
+        #expect(monitor.metrics.cpu == 10)
+        #expect(serviceAlerts(monitor).map(\.message) == ["Grafana is not responding: HTTP 502."])
+        #expect(monitor.activity.filter { $0.text.contains("Grafana is not responding") }.count == 1, "a kept alert is not raised again")
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: Portainer") }, "removing a link is not a recovery")
+        #expect(monitor.probeResults.count == 3)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH())
+        #expect(reloaded.selected.profile == monitor.profile)
+
+        await monitor.refreshProbes()
+        #expect(serviceAlerts(monitor).count == 1)
+        #expect(!monitor.activity.contains { $0.text.contains("Resolved") })
+    }
+
+    @MainActor @Test func pointingAHostAtAnotherMetricSourceStartsItFresh() async throws {
+        let (model, monitor, _) = try await modelWithFailingServices()
+        var edited = monitor.profile
+        edited.nodeInstance = "other:9100"
+        try model.save(edited)
+        #expect(model.selected !== monitor)
+        #expect(model.selected.lastUpdated == nil)
+        #expect(model.selected.activeAlerts.isEmpty)
+    }
+
     @MainActor @Test func hostsWithoutLinksProbeNothing() async {
         var profile = HostProfile.heimdal
         profile.showServiceLinks = false
