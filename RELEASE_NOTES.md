@@ -1,16 +1,15 @@
-Improve dashboard responsiveness when monitoring many unhealthy scrape targets.
+Protect saved host profiles, keep a host's history when it is edited, and read slow scrape intervals correctly.
 
-- Protect saved profiles, confirm host removal, share app settings - #9.
-- Keep a host's history and alerts when it is edited - #10⁠.
-
-Changed
-- Formatter churn - Scrape time and staleness window now computed once at decode.
-- Duration parsing - `1m30s`, `500ms`, `1h30m15s`, days, weeks all parse
-- Dashboard link rows - Blank row dropped on save. Exact repeat dropped. Half-filled row refused with its own message instead of "Enter a host name…".
-- Host editor - Title no longer flips to "Edit host" on first keystroke. Caption appears when custom links are overriding the Heimdal shortcuts.
-- Alert code - Two hand-rolled `container-stopped-` parses now use `stoppedContainerName`. No behaviour change.
-- Build script - Deletes the old `.app` first, so stale files can't get signed and shipped.
-- CI - Newer push cancels the run in progress on the same branch or PR. Tag builds never cancelled.
+- Saved host profiles that cannot be read are copied to the `hostProfilesBackup` preference before anything is overwritten, and Settings says so.
+- Removing a host asks first, and also deletes that host's last seen time and container alert mutes.
+- Editing a host's name, links or SSH target keeps its history, activity and alerts. Changing its Prometheus URL or exporter selectors starts it fresh.
+- The Services page keeps reading Docker state after a host is edited.
+- Pi-hole and drive temperature queries run alongside the host query, so a slow exporter delays alerts less.
+- Scrape intervals such as `1m30s` and `500ms` are read correctly, so those targets no longer show as Unknown between scrapes.
+- Checking target freshness costs far less, which makes redraws lighter on hosts with many targets.
+- Dashboard links: blank rows and exact repeats are dropped on save, and a half-filled row is refused with its own message.
+- Host editor: the title no longer changes while a name is typed, and a note appears when custom links replace the Heimdal shortcuts.
+- App builds start from an empty bundle, so nothing from an earlier build is shipped.
 
 Requires macOS 26. Choose arm64 for Apple silicon or x86_64 for Intel.
 Replace the app in Applications and restart it to apply this update. Preferences are preserved.
