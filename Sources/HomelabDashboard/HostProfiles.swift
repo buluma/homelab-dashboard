@@ -120,6 +120,8 @@ final class AppModel {
     var canGoForward: Bool { !forwardHistory.isEmpty }
     let notifications: AlertNotifications
     private(set) var monitors: [HostMonitor]
+    /// Saved hosts existed at launch but some or all could not be loaded. The stored data is kept under `hostProfilesBackup`.
+    private(set) var savedProfilesWereUnreadable = false
     var selectedID: UUID {
         get { destination.hostID }
         set { navigate(to: page, hostID: newValue) }
@@ -173,9 +175,17 @@ final class AppModel {
          runner: any SSHRunner = ProcessSSHRunner.standard) {
         self.defaults = defaults; self.session = session; self.runner = runner; autoStart = startImmediately
         notifications = AlertNotifications(defaults: defaults)
-        let saved = defaults.data(forKey: "hostProfiles").flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
+        let stored = defaults.data(forKey: "hostProfiles")
+        let saved = stored.flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
+        let valid = (saved ?? []).compactMap { try? $0.validated() }
+        // Whatever cannot be read is about to be overwritten below, so keep the original bytes. An existing backup
+        // is left alone: it holds the user's real hosts, and a later launch would only replace it with the fallback.
+        if let stored, saved == nil || valid.count < saved!.count {
+            savedProfilesWereUnreadable = true
+            if defaults.data(forKey: "hostProfilesBackup") == nil { defaults.set(stored, forKey: "hostProfilesBackup") }
+        }
         var seen: Set<UUID> = []
-        var profiles = (saved ?? []).compactMap { try? $0.validated() }.filter { seen.insert($0.id).inserted }
+        var profiles = valid.filter { seen.insert($0.id).inserted }
         if profiles.isEmpty {
             var original = HostProfile.heimdal
             original.endpoint = defaults.string(forKey: "prometheusEndpoint") ?? original.endpoint

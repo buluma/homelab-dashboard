@@ -548,6 +548,10 @@ struct PreferencesView: View {
                             .disabled(model.monitors.count == 1)
                     }
                 }
+                if model.savedProfilesWereUnreadable {
+                    Label("Some saved hosts could not be read by this version. The original data is kept in this app's preferences under hostProfilesBackup.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 Text("Each host polls independently. Profiles may use separate Prometheus servers or distinct exporter instances on a shared server.")
                     .font(.caption).foregroundStyle(.secondary)
             }

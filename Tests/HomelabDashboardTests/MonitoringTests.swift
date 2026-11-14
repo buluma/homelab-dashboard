@@ -213,6 +213,49 @@ struct MonitoringTests {
         #expect(first.metrics.cpu == 10)
     }
 
+    @MainActor @Test func unreadableSavedProfilesAreBackedUpBeforeBeingReplaced() throws {
+        let suite = "HomelabUnreadable-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // A payload this build cannot decode, as an older build would see profiles written by a newer one.
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode([HostProfile.controller, .piHole])) as! [[String: Any]]
+        json[0].removeValue(forKey: "nodeJob")
+        let stored = try JSONSerialization.data(withJSONObject: json)
+        defaults.set(stored, forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.monitors.count == 1)
+        #expect(model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+        // The backup survives later launches and saves; only the first unreadable payload is the user's real data.
+        try model.save(HostProfile(name: "Extra", endpoint: "https://metrics.example", nodeInstance: "extra:9100"))
+        _ = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+    }
+
+    @MainActor @Test func profilesFailingValidationAreBackedUpAndReadableOnesKept() throws {
+        let suite = "HomelabInvalid-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var broken = HostProfile.piHole
+        broken.endpoint = "not a url"
+        let stored = try JSONEncoder().encode([HostProfile.controller, broken])
+        defaults.set(stored, forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.monitors.map(\.profile.name) == ["Controller"])
+        #expect(model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+    }
+
+    @MainActor @Test func readableProfilesLeaveNoBackup() throws {
+        let suite = "HomelabReadable-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode([HostProfile.controller]), forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(!model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == nil)
+    }
+
     @MainActor @Test func builtInHostsSeedOnceAndPreserveOlderProfiles() throws {
         let suite = "HomelabSeed-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
