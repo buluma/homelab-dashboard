@@ -599,7 +599,7 @@ struct PreferencesView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .sheet(item: $editing) { profile in
-            HostEditor(profile: profile) { try model.save($0) }
+            HostEditor(profile: profile, isNew: !model.monitors.contains { $0.profile.id == profile.id }) { try model.save($0) }
         }
         .confirmationDialog("Remove \(pendingRemoval?.name ?? "")?",
                             isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
@@ -614,6 +614,7 @@ struct PreferencesView: View {
 
 struct HostEditor: View {
     @State var profile: HostProfile
+    var isNew = false
     var save: (HostProfile) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
@@ -630,7 +631,7 @@ struct HostEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(profile.name.isEmpty ? "Add a host" : "Edit host").font(.title2.weight(.semibold))
+            Text(isNew ? "Add a host" : "Edit host").font(.title2.weight(.semibold))
             Form {
                 Section("Connection") {
                     TextField("Name", text: $profile.name, prompt: Text("Controller"))
@@ -676,6 +677,10 @@ struct HostEditor: View {
                         profile.customLinks?.append(DashboardLink(title: "", address: ""))
                     }
                     Toggle("Use Heimdal service shortcuts", isOn: $profile.showServiceLinks)
+                    if profile.showServiceLinks && profile.customLinks?.isEmpty == false {
+                        Text("The dashboard links above are shown instead of the shortcuts while any are listed.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if profile.showServiceLinks {
                         TextField("Dashboard host", text: $profile.linkHost, prompt: Text("Defaults to Prometheus host"))
                         Text("Uses Heimdal’s application ports. Set a host address when using shared Prometheus.")

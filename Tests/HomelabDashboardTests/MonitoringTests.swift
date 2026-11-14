@@ -59,6 +59,47 @@ struct MonitoringTests {
         #expect(target.job == "grafana")
     }
 
+    @Test func scrapeIntervalsParseEveryPrometheusDurationForm() {
+        #expect(MonitoredTarget.intervalSeconds("15s") == 15)
+        #expect(MonitoredTarget.intervalSeconds("1m30s") == 90)
+        #expect(MonitoredTarget.intervalSeconds("500ms") == 0.5)
+        #expect(MonitoredTarget.intervalSeconds("2h") == 7200)
+        #expect(MonitoredTarget.intervalSeconds("1h30m15s") == 5415)
+        #expect(MonitoredTarget.intervalSeconds("1d") == 86400)
+        // Anything unreadable falls back to a common default rather than marking the target stale at once.
+        #expect(MonitoredTarget.intervalSeconds("") == 30)
+        #expect(MonitoredTarget.intervalSeconds("soon") == 30)
+        #expect(MonitoredTarget.intervalSeconds("15") == 30)
+        #expect(MonitoredTarget.intervalSeconds("0s") == 30)
+    }
+
+    @Test func aSlowlyScrapedTargetIsNotStaleBetweenItsScrapes() throws {
+        func target(lastScrape: String) throws -> MonitoredTarget {
+            try JSONDecoder().decode(MonitoredTarget.self, from: Data(#"{"labels":{"job":"slow","instance":"slow:1"},"health":"up","lastScrape":"\#(lastScrape)","scrapeInterval":"1m30s","lastScrapeDuration":0.005}"#.utf8))
+        }
+        let start = ISO8601DateFormatter().date(from: "2026-10-09T00:00:00Z")!
+        let slow = try target(lastScrape: "2026-10-09T00:00:00.123456789Z")
+        #expect(abs(try #require(slow.scrapeDate).timeIntervalSince(start) - 0.123) < 0.001)
+        #expect(slow.state(at: start.addingTimeInterval(200)) == .up)
+        #expect(slow.state(at: start.addingTimeInterval(280)) == .unknown)
+        let unreadable = try target(lastScrape: "never")
+        #expect(unreadable.scrapeDate == nil)
+        #expect(unreadable.state(at: start) == .unknown)
+    }
+
+    @Test func dashboardLinkRowsAreCleanedAndExplainedOnSave() throws {
+        var profile = HostProfile(name: "A", endpoint: "https://metrics.example", nodeInstance: "a:9100")
+        let grafana = DashboardLink(title: "Grafana", address: "https://grafana.example/")
+        // A row left blank is dropped, and so is an exact repeat, which would share an identity with the first.
+        profile.customLinks = [grafana, DashboardLink(title: " ", address: ""), DashboardLink(title: " Grafana ", address: "https://grafana.example/")]
+        #expect(try profile.validated().customLinks == [grafana])
+        profile.customLinks = [DashboardLink(title: "", address: "https://grafana.example/")]
+        #expect(throws: ProfileError.invalidLink) { try profile.validated() }
+        profile.customLinks = [DashboardLink(title: "Grafana", address: "grafana")]
+        #expect(throws: ProfileError.invalidLink) { try profile.validated() }
+        #expect(ProfileError.invalidLink.localizedDescription.contains("link"))
+    }
+
     @Test func endpointValidationAndSelectorEscaping() throws {
         #expect(try PrometheusClient.endpoint(" http://100.110.136.4:9091 ").host == "100.110.136.4")
         for invalid in ["file:///tmp/x", "https://name:password@example.com", "http://example.com/?token=secret", "not a URL"] {

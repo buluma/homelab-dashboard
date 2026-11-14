@@ -8,6 +8,8 @@ case "$configuration" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >
 swift build -c "$configuration"
 binary_dir="$(swift build -c "$configuration" --show-bin-path)"
 app="dist/Homelab Dashboard.app"
+# Start from an empty bundle so nothing from an earlier build is signed and shipped with this one.
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources"
 cp "$binary_dir/HomelabDashboard" "$app/Contents/MacOS/HomelabDashboard"

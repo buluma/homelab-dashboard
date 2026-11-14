@@ -196,10 +196,7 @@ final class HostMonitor {
         let currentAlertIDs = Set(result.map(\.id))
         let retained = lastLiveAlerts.filter { alert in
             guard !currentAlertIDs.contains(alert.id) else { return false }
-            if alert.kind == .container, alert.id.hasPrefix("container-stopped-") {
-                let name = String(alert.id.dropFirst("container-stopped-".count))
-                if containerAlertMutes.isMuted(name, at: now) { return false }
-            }
+            if let name = alert.stoppedContainerName, containerAlertMutes.isMuted(name, at: now) { return false }
             if error != nil || isStale { return !["connection", "monitoring", "stale"].contains(alert.id) }
             if alert.kind == .dns { return !piHoleIsFresh }
             // Without fresh container data nothing can show that the container is back.
@@ -216,8 +213,8 @@ final class HostMonitor {
         activeAlerts = result
         let rawChanges = alertTracker.update(tracked)
         let changes = AlertChanges(raised: rawChanges.raised, resolved: rawChanges.resolved.filter { alert in
-            guard alert.id.hasPrefix("container-stopped-") else { return true }
-            return !isContainerAlertMuted(String(alert.id.dropFirst("container-stopped-".count)))
+            guard let name = alert.stoppedContainerName else { return true }
+            return !isContainerAlertMuted(name)
         }, isBaseline: rawChanges.isBaseline)
         for alert in changes.resolved { record("Resolved: \(alert.message)") }
         for alert in changes.raised { record("\(alert.kind.rawValue): \(alert.message)", warning: true) }

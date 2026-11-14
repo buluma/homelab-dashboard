@@ -57,25 +57,43 @@ struct MonitoredTarget: Decodable, Sendable, Identifiable {
     let lastScrape: String
     let scrapeInterval: String
     let lastScrapeDuration: Double
+    // Both are read on every state check, many times per redraw, and building a date formatter costs far more
+    // than the check itself. They are worked out once, when the target is decoded.
+    let scrapeDate: Date?
+    private let staleAfter: Double
 
     // Deliberately do not decode scrapeUrl or lastError: these can contain access tokens.
+    private enum CodingKeys: String, CodingKey { case labels, health, lastScrape, scrapeInterval, lastScrapeDuration }
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        labels = try values.decode([String: String].self, forKey: .labels)
+        health = try values.decode(String.self, forKey: .health)
+        lastScrape = try values.decode(String.self, forKey: .lastScrape)
+        scrapeInterval = try values.decode(String.self, forKey: .scrapeInterval)
+        lastScrapeDuration = try values.decode(Double.self, forKey: .lastScrapeDuration)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        scrapeDate = formatter.date(from: lastScrape) ?? ISO8601DateFormatter().date(from: lastScrape)
+        staleAfter = max(90, Self.intervalSeconds(scrapeInterval) * 3)
+    }
+
     var id: String { job + "|" + instance }
     var job: String { labels["job"] ?? "Unnamed target" }
     var instance: String { labels["instance"] ?? "Unknown instance" }
-    var scrapeDate: Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: lastScrape) ?? ISO8601DateFormatter().date(from: lastScrape)
-    }
     func state(at now: Date) -> TargetState {
-        guard let date = scrapeDate,
-              now.timeIntervalSince(date) < max(90, Self.intervalSeconds(scrapeInterval) * 3) else { return .unknown }
+        guard let date = scrapeDate, now.timeIntervalSince(date) < staleAfter else { return .unknown }
         return health == "up" ? .up : health == "down" ? .down : .unknown
     }
+    /// Prometheus writes a duration as number and unit pairs, such as "15s", "1m30s" or "500ms".
     static func intervalSeconds(_ raw: String) -> Double {
-        let unit = raw.last
-        guard let number = Double(raw.dropLast()) else { return 30 }
-        return number * (unit == "m" ? 60 : unit == "h" ? 3600 : 1)
+        let units: [Substring: Double] = ["ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604_800, "y": 31_536_000]
+        var total = 0.0
+        var rest = Substring(raw)
+        while let match = rest.prefixMatch(of: /([0-9]+)(ms|[smhdwy])/) {
+            total += (Double(match.1) ?? 0) * (units[match.2] ?? 0)
+            rest = rest[match.range.upperBound...]
+        }
+        return rest.isEmpty && total > 0 ? total : 30
     }
 }
 

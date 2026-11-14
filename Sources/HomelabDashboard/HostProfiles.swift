@@ -81,24 +81,32 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
             do { copy.sshTarget = try DockerSSH.validate(target: target) } catch { throw ProfileError.invalidSSHTarget }
         } else { copy.sshTarget = nil }
         if let links = copy.customLinks {
-            copy.customLinks = try links.map { link in
+            var cleaned: [DashboardLink] = []
+            for link in links {
                 let title = link.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty else { throw ProfileError.requiredFields }
-                return DashboardLink(title: title, address: try PrometheusClient.endpoint(link.address).absoluteString)
+                let address = link.address.trimmingCharacters(in: .whitespacesAndNewlines)
+                // A row added in the editor and never filled in is not a mistake worth refusing the save for.
+                if title.isEmpty && address.isEmpty { continue }
+                guard !title.isEmpty, let url = try? PrometheusClient.endpoint(address) else { throw ProfileError.invalidLink }
+                let entry = DashboardLink(title: title, address: url.absoluteString)
+                // Title and address are a link's identity, so an exact repeat cannot be told apart from the first.
+                if !cleaned.contains(entry) { cleaned.append(entry) }
             }
+            copy.customLinks = cleaned
         }
         return copy
     }
 }
 
 enum ProfileError: LocalizedError {
-    case requiredFields, invalidLinkHost, lastHost, invalidSSHTarget
+    case requiredFields, invalidLinkHost, lastHost, invalidSSHTarget, invalidLink
     var errorDescription: String? {
         switch self {
         case .requiredFields: "Enter a host name, node job, and node instance. Set a container job if you enable containers."
         case .invalidLinkHost: "Dashboard host must be a hostname or IPv4 address, without a scheme, port, or path."
         case .lastHost: "Keep at least one host profile."
         case .invalidSSHTarget: DockerError.invalidTarget.localizedDescription
+        case .invalidLink: "Each dashboard link needs a title and an HTTP or HTTPS URL with a host, without credentials or query parameters."
         }
     }
 }
