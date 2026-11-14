@@ -353,6 +353,12 @@ final class HostMonitor {
             async let hostResult = client.query(MetricsQueries.host(instance: instance, job: profile.nodeJob))
             async let targetResult = client.targets()
             async let containerResult: [Series] = profile.containerInstance.isEmpty ? [] : client.query(MetricsQueries.containers(instance: profile.containerInstance, job: profile.containerJob))
+            // Started beside the host query and read after it, so a slow exporter delays the alerts below by one
+            // wait instead of one per query. Their failures are kept apart: they must not cost the host snapshot.
+            let piHoleSelector = piHoleConfigured ? (job: profile.piHoleJob!, instance: profile.piHoleInstance!) : nil
+            async let piHoleResult: Result<PiHoleMetrics, any Error>? = piHoleSelector == nil ? nil
+                : Self.attempt { try await client.piHole(job: piHoleSelector!.job, instance: piHoleSelector!.instance) }
+            async let driveResult = Self.attempt { try await client.query(MetricsQueries.driveTemperatures(instance: instance, job: profile.nodeJob)) }
             let (hostSeries, newTargets, containerSeries) = try await (hostResult, targetResult, containerResult)
             try Task.checkCancellation()
             guard revision == generation else { return }
@@ -367,25 +373,21 @@ final class HostMonitor {
             defaults.set(now, forKey: Self.lastSeenKey(profile.id))
             if first { record("Connected to \(profile.name) monitoring.") }
             if recovered { record("Connection restored.") }
-            if piHoleConfigured {
-                do {
-                    let stats = try await client.piHole(job: profile.piHoleJob!, instance: profile.piHoleInstance!)
-                    try Task.checkCancellation()
-                    guard revision == generation else { return }
-                    piHoleMetrics = stats; piHoleUpdated = Date()
-                    piHoleError = stats.isComplete ? nil : "Pi-hole metrics are missing; check its exporter. DNS health is unknown."
-                } catch {
-                    guard !Task.isCancelled, revision == generation else { return }
-                    piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
-                }
+            let (piHole, drives) = await (piHoleResult, driveResult)
+            try Task.checkCancellation()
+            guard revision == generation else { return }
+            switch piHole {
+            case .success(let stats)?:
+                piHoleMetrics = stats; piHoleUpdated = Date()
+                piHoleError = stats.isComplete ? nil : "Pi-hole metrics are missing; check its exporter. DNS health is unknown."
+            case .failure?:
+                piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
+            case nil: break
             }
-            do {
-                let series = try await client.query(MetricsQueries.driveTemperatures(instance: instance, job: profile.nodeJob))
-                try Task.checkCancellation()
-                guard revision == generation else { return }
+            switch drives {
+            case .success(let series):
                 driveTemperatures = MetricsQueries.decodeDriveTemperatures(series); driveTemperatureError = nil
-            } catch {
-                guard !Task.isCancelled, revision == generation else { return }
+            case .failure:
                 driveTemperatures = []
                 driveTemperatureError = "Drive temperatures could not be read."
             }
@@ -428,6 +430,9 @@ final class HostMonitor {
             now = Date()
             evaluateAlerts()
         }
+    }
+    private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> Result<T, any Error> {
+        do { return .success(try await work()) } catch { return .failure(error) }
     }
     /// Lists every container Docker knows, stopped ones included. A failure drops the list, since stale states would be
     /// shown as current, and surfaces the reason; the page falls back to cAdvisor only.
