@@ -58,5 +58,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+        # A release made by hand in the GitHub UI, or by an earlier attempt of this job, already owns the tag.
+        # Creating it again would fail and leave it without downloads, so it is completed instead.
         run: |
-          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --title "Homelab Dashboard $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release edit "$RELEASE_TAG" --title "Homelab Dashboard $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --title "Homelab Dashboard $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+          fi
