@@ -65,6 +65,10 @@ struct ProbeTracker {
         results[id] = result
         failures[id] = result.isUp ? 0 : (failures[id] ?? 0) + 1
     }
+    mutating func forget(_ id: String) {
+        results.removeValue(forKey: id)
+        failures.removeValue(forKey: id)
+    }
     func result(for id: String) -> ProbeResult? { results[id] }
     func isDown(_ id: String) -> Bool { (failures[id] ?? 0) >= Self.failuresBeforeDown }
 }

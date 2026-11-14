@@ -54,6 +54,12 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
             ServiceLinks.url(host: host, port: port, path: path).map { DashboardLink(title: name, address: $0.absoluteString) }
         }
     }
+    /// True when both profiles read the same Prometheus series, so what was collected for one still holds for the other.
+    func hasSameMetricSource(as other: Self) -> Bool {
+        endpoint == other.endpoint && nodeJob == other.nodeJob && nodeInstance == other.nodeInstance
+            && containerJob == other.containerJob && containerInstance == other.containerInstance
+            && piHoleJob == other.piHoleJob && piHoleInstance == other.piHoleInstance && showAllTargets == other.showAllTargets
+    }
     func validated() throws -> Self {
         var copy = self
         copy.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -256,6 +262,14 @@ final class AppModel {
     func select(_ id: UUID) { navigate(to: page, hostID: id) }
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
+        // Renaming a host or changing its links must not cost its history and alert state; only a different
+        // metric source makes the collected data wrong.
+        if let existing = monitors.first(where: { $0.profile.id == profile.id }), existing.profile.hasSameMetricSource(as: profile) {
+            existing.apply(profile)
+            selectedID = profile.id
+            persist()
+            return
+        }
         let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner, settings: settings)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {

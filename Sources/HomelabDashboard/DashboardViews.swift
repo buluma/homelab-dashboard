@@ -451,9 +451,9 @@ struct ServicesView: View {
             .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .searchable(text: $search, prompt: "Find a service or container")
-        // Keyed on the monitor itself: saving a host replaces its monitor under the same profile id, and a task
-        // keyed on that id would keep refreshing the replaced one.
-        .task(id: ObjectIdentifier(model)) {
+        // Keyed on the monitor itself: saving a host can replace its monitor under the same profile id, and a task
+        // keyed on that id would keep refreshing the replaced one. A new SSH target is read at once.
+        .task(id: InventorySource(monitor: ObjectIdentifier(model), target: model.profile.sshTarget)) {
             // Docker state is fetched over SSH, so only while this page is on screen.
             while !Task.isCancelled {
                 await model.refreshInventory()
@@ -474,6 +474,11 @@ struct ServicesView: View {
             }
         }
     }
+}
+
+private struct InventorySource: Hashable {
+    let monitor: ObjectIdentifier
+    let target: String?
 }
 
 struct DismissContainerStopButton: View {
