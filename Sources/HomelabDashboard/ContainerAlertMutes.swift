@@ -46,6 +46,12 @@ struct ContainerAlertMutes {
         save()
     }
 
+    /// Drops every mute of this host, for when the host itself is removed.
+    mutating func removeAll() {
+        entries = entries.filter { !$0.key.hasPrefix(prefix) }
+        save()
+    }
+
     mutating func updateRunning(_ observations: [ContainerObservation], at now: Date) {
         let running = observations.filter { $0.isRecent(at: now) }
         var changed = false

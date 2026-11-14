@@ -451,7 +451,9 @@ struct ServicesView: View {
             .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .searchable(text: $search, prompt: "Find a service or container")
-        .task(id: model.profile.id) {
+        // Keyed on the monitor itself: saving a host replaces its monitor under the same profile id, and a task
+        // keyed on that id would keep refreshing the replaced one.
+        .task(id: ObjectIdentifier(model)) {
             // Docker state is fetched over SSH, so only while this page is on screen.
             while !Task.isCancelled {
                 await model.refreshInventory()
@@ -523,6 +525,7 @@ private struct ContainerAlertMuteMenu: View {
 struct PreferencesView: View {
     @Bindable var model: AppModel
     @State private var editing: HostProfile?
+    @State private var pendingRemoval: HostProfile?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -544,9 +547,13 @@ struct PreferencesView: View {
                         }
                         Spacer()
                         Button("Edit") { editing = monitor.profile }
-                        Button("Remove", role: .destructive) { try? model.remove(monitor.profile.id) }
+                        Button("Remove", role: .destructive) { pendingRemoval = monitor.profile }
                             .disabled(model.monitors.count == 1)
                     }
+                }
+                if model.savedProfilesWereUnreadable {
+                    Label("Some saved hosts could not be read by this version. The original data is kept in this app's preferences under hostProfilesBackup.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 Text("Each host polls independently. Profiles may use separate Prometheus servers or distinct exporter instances on a shared server.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -593,6 +600,14 @@ struct PreferencesView: View {
         }
         .sheet(item: $editing) { profile in
             HostEditor(profile: profile) { try model.save($0) }
+        }
+        .confirmationDialog("Remove \(pendingRemoval?.name ?? "")?",
+                            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            presenting: pendingRemoval) { profile in
+            Button("Remove \(profile.name)", role: .destructive) { try? model.remove(profile.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Its profile, last seen time and muted container alerts are deleted. Nothing changes on the host itself.")
         }
     }
 }

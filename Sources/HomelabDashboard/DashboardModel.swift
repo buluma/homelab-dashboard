@@ -59,12 +59,11 @@ final class HostMonitor {
     let profile: HostProfile
     private(set) var endpoint: String
     private(set) var nodeInstance: String
-    var interval: Double { didSet { defaults.set(interval, forKey: "pollInterval"); startPolling() } }
-    var diskThreshold: Double { didSet { defaults.set(diskThreshold, forKey: "diskThreshold") } }
-    var accent: Accent { didSet { defaults.set(accent.rawValue, forKey: "accent") } }
-    var appearance: String { didSet { defaults.set(appearance, forKey: "appearance") } }
-    var clearGlass: Bool { didSet { defaults.set(clearGlass, forKey: "clearGlass") } }
-    var showTray: Bool { didSet { defaults.set(showTray, forKey: "showTray") } }
+    /// App-wide preferences, shared with every other monitor. Changed through `AppModel`.
+    let settings: AppSettings
+    var interval: Double { settings.interval }
+    var diskThreshold: Double { settings.diskThreshold }
+    var accent: Accent { settings.accent }
 
     private(set) var metrics = HostMetrics()
     private(set) var targets: [MonitoredTarget] = []
@@ -113,10 +112,7 @@ final class HostMonitor {
     /// Raspberry Pi firmware starts throttling at 80°C, so warn a little earlier.
     static let cpuTemperatureLimit = 75.0
 
-    var colorScheme: ColorScheme? {
-        appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
-    }
-    var glass: Glass { clearGlass ? .clear : .regular }
+    var glass: Glass { settings.glass }
     var isStale: Bool {
         guard let lastUpdated else { return true }
         return error != nil || now.timeIntervalSince(lastUpdated) > max(90, interval * 3)
@@ -242,21 +238,16 @@ final class HostMonitor {
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
     init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared,
-         runner: any SSHRunner = ProcessSSHRunner.standard) {
+         runner: any SSHRunner = ProcessSSHRunner.standard, settings: AppSettings? = nil) {
         self.profile = profile
         self.defaults = defaults
+        self.settings = settings ?? AppSettings(defaults: defaults)
         self.session = session
         self.runner = runner
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
         lastSeen = defaults.object(forKey: Self.lastSeenKey(profile.id)) as? Date
-        interval = max(15, min(120, defaults.object(forKey: "pollInterval") as? Double ?? 30))
-        diskThreshold = max(50, min(99, defaults.object(forKey: "diskThreshold") as? Double ?? 80))
-        accent = Accent(rawValue: defaults.string(forKey: "accent") ?? "") ?? .blue
-        appearance = defaults.string(forKey: "appearance") ?? "System"
-        clearGlass = defaults.bool(forKey: "clearGlass")
-        showTray = defaults.object(forKey: "showTray") as? Bool ?? true
         if startImmediately { startPolling(); startClock() }
     }
 
@@ -320,6 +311,11 @@ final class HostMonitor {
     func stopPolling() {
         pollTask?.cancel(); clockTask?.cancel()
     }
+    /// Deletes what this host keeps in preferences. Only for a host that is being removed, not one being edited.
+    func forgetStoredState() {
+        defaults.removeObject(forKey: Self.lastSeenKey(profile.id))
+        containerAlertMutes.removeAll()
+    }
 
     /// Metrics and service probes together. Probes use plain HTTP to the linked services, so they run beside the
     /// Prometheus query rather than after it and are not lost when Prometheus is unreachable.
@@ -357,6 +353,12 @@ final class HostMonitor {
             async let hostResult = client.query(MetricsQueries.host(instance: instance, job: profile.nodeJob))
             async let targetResult = client.targets()
             async let containerResult: [Series] = profile.containerInstance.isEmpty ? [] : client.query(MetricsQueries.containers(instance: profile.containerInstance, job: profile.containerJob))
+            // Started beside the host query and read after it, so a slow exporter delays the alerts below by one
+            // wait instead of one per query. Their failures are kept apart: they must not cost the host snapshot.
+            let piHoleSelector = piHoleConfigured ? (job: profile.piHoleJob!, instance: profile.piHoleInstance!) : nil
+            async let piHoleResult: Result<PiHoleMetrics, any Error>? = piHoleSelector == nil ? nil
+                : Self.attempt { try await client.piHole(job: piHoleSelector!.job, instance: piHoleSelector!.instance) }
+            async let driveResult = Self.attempt { try await client.query(MetricsQueries.driveTemperatures(instance: instance, job: profile.nodeJob)) }
             let (hostSeries, newTargets, containerSeries) = try await (hostResult, targetResult, containerResult)
             try Task.checkCancellation()
             guard revision == generation else { return }
@@ -371,25 +373,21 @@ final class HostMonitor {
             defaults.set(now, forKey: Self.lastSeenKey(profile.id))
             if first { record("Connected to \(profile.name) monitoring.") }
             if recovered { record("Connection restored.") }
-            if piHoleConfigured {
-                do {
-                    let stats = try await client.piHole(job: profile.piHoleJob!, instance: profile.piHoleInstance!)
-                    try Task.checkCancellation()
-                    guard revision == generation else { return }
-                    piHoleMetrics = stats; piHoleUpdated = Date()
-                    piHoleError = stats.isComplete ? nil : "Pi-hole metrics are missing; check its exporter. DNS health is unknown."
-                } catch {
-                    guard !Task.isCancelled, revision == generation else { return }
-                    piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
-                }
+            let (piHole, drives) = await (piHoleResult, driveResult)
+            try Task.checkCancellation()
+            guard revision == generation else { return }
+            switch piHole {
+            case .success(let stats)?:
+                piHoleMetrics = stats; piHoleUpdated = Date()
+                piHoleError = stats.isComplete ? nil : "Pi-hole metrics are missing; check its exporter. DNS health is unknown."
+            case .failure?:
+                piHoleError = "Pi-hole statistics could not be read; DNS health is unknown."
+            case nil: break
             }
-            do {
-                let series = try await client.query(MetricsQueries.driveTemperatures(instance: instance, job: profile.nodeJob))
-                try Task.checkCancellation()
-                guard revision == generation else { return }
+            switch drives {
+            case .success(let series):
                 driveTemperatures = MetricsQueries.decodeDriveTemperatures(series); driveTemperatureError = nil
-            } catch {
-                guard !Task.isCancelled, revision == generation else { return }
+            case .failure:
                 driveTemperatures = []
                 driveTemperatureError = "Drive temperatures could not be read."
             }
@@ -432,6 +430,9 @@ final class HostMonitor {
             now = Date()
             evaluateAlerts()
         }
+    }
+    private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> Result<T, any Error> {
+        do { return .success(try await work()) } catch { return .failure(error) }
     }
     /// Lists every container Docker knows, stopped ones included. A failure drops the list, since stale states would be
     /// shown as current, and surfaces the reason; the page falls back to cAdvisor only.

@@ -213,6 +213,89 @@ struct MonitoringTests {
         #expect(first.metrics.cpu == 10)
     }
 
+    @MainActor @Test func unreadableSavedProfilesAreBackedUpBeforeBeingReplaced() throws {
+        let suite = "HomelabUnreadable-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // A payload this build cannot decode, as an older build would see profiles written by a newer one.
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode([HostProfile.controller, .piHole])) as! [[String: Any]]
+        json[0].removeValue(forKey: "nodeJob")
+        let stored = try JSONSerialization.data(withJSONObject: json)
+        defaults.set(stored, forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.monitors.count == 1)
+        #expect(model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+        // The backup survives later launches and saves; only the first unreadable payload is the user's real data.
+        try model.save(HostProfile(name: "Extra", endpoint: "https://metrics.example", nodeInstance: "extra:9100"))
+        _ = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+    }
+
+    @MainActor @Test func profilesFailingValidationAreBackedUpAndReadableOnesKept() throws {
+        let suite = "HomelabInvalid-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var broken = HostProfile.piHole
+        broken.endpoint = "not a url"
+        let stored = try JSONEncoder().encode([HostProfile.controller, broken])
+        defaults.set(stored, forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.monitors.map(\.profile.name) == ["Controller"])
+        #expect(model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == stored)
+    }
+
+    @MainActor @Test func readableProfilesLeaveNoBackup() throws {
+        let suite = "HomelabReadable-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode([HostProfile.controller]), forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(!model.savedProfilesWereUnreadable)
+        #expect(defaults.data(forKey: "hostProfilesBackup") == nil)
+    }
+
+    @MainActor @Test func removingAHostForgetsItsStoredStateButNotOtherHosts() throws {
+        let suite = "HomelabForget-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let kept = HostProfile.controller, removed = HostProfile.piHole
+        defaults.set(try JSONEncoder().encode([kept, removed]), forKey: "hostProfiles")
+        defaults.set(Date(), forKey: "lastSeen." + kept.id.uuidString)
+        defaults.set(Date(), forKey: "lastSeen." + removed.id.uuidString)
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        for monitor in model.monitors { monitor.muteContainerAlert("grafana", duration: .forever) }
+        try model.remove(removed.id)
+        #expect(defaults.object(forKey: "lastSeen." + removed.id.uuidString) == nil)
+        #expect(defaults.object(forKey: "lastSeen." + kept.id.uuidString) != nil)
+        let mutes = try JSONSerialization.jsonObject(with: try #require(defaults.data(forKey: "containerAlertMutes"))) as! [String: Any]
+        #expect(Array(mutes.keys) == [kept.id.uuidString + "|grafana"])
+        #expect(model.monitors[0].isContainerAlertMuted("grafana"))
+    }
+
+    @MainActor @Test func appWideSettingsAreSharedByEveryHostAndPersisted() throws {
+        let suite = "HomelabSettings-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(500.0, forKey: "pollInterval") // Out of range values are clamped on load.
+        defaults.set(try JSONEncoder().encode([HostProfile.controller, .piHole]), forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.interval == 120)
+        #expect(model.monitors.allSatisfy { $0.settings === model.settings })
+        model.diskThreshold = 60
+        model.interval = 15
+        model.accent = .orange
+        #expect(model.monitors.allSatisfy { $0.diskThreshold == 60 && $0.interval == 15 && $0.accent == .orange })
+        try model.save(HostProfile(name: "Extra", endpoint: "https://metrics.example", nodeInstance: "extra:9100"))
+        #expect(model.selected.settings === model.settings)
+        #expect(model.selected.diskThreshold == 60)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(reloaded.diskThreshold == 60)
+        #expect(reloaded.interval == 15)
+        #expect(reloaded.accent == .orange)
+    }
+
     @MainActor @Test func builtInHostsSeedOnceAndPreserveOlderProfiles() throws {
         let suite = "HomelabSeed-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
