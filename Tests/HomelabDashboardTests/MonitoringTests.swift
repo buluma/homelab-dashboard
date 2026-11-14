@@ -256,6 +256,24 @@ struct MonitoringTests {
         #expect(defaults.data(forKey: "hostProfilesBackup") == nil)
     }
 
+    @MainActor @Test func removingAHostForgetsItsStoredStateButNotOtherHosts() throws {
+        let suite = "HomelabForget-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let kept = HostProfile.controller, removed = HostProfile.piHole
+        defaults.set(try JSONEncoder().encode([kept, removed]), forKey: "hostProfiles")
+        defaults.set(Date(), forKey: "lastSeen." + kept.id.uuidString)
+        defaults.set(Date(), forKey: "lastSeen." + removed.id.uuidString)
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        for monitor in model.monitors { monitor.muteContainerAlert("grafana", duration: .forever) }
+        try model.remove(removed.id)
+        #expect(defaults.object(forKey: "lastSeen." + removed.id.uuidString) == nil)
+        #expect(defaults.object(forKey: "lastSeen." + kept.id.uuidString) != nil)
+        let mutes = try JSONSerialization.jsonObject(with: try #require(defaults.data(forKey: "containerAlertMutes"))) as! [String: Any]
+        #expect(Array(mutes.keys) == [kept.id.uuidString + "|grafana"])
+        #expect(model.monitors[0].isContainerAlertMuted("grafana"))
+    }
+
     @MainActor @Test func builtInHostsSeedOnceAndPreserveOlderProfiles() throws {
         let suite = "HomelabSeed-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

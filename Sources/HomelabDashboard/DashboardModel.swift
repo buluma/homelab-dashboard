@@ -320,6 +320,11 @@ final class HostMonitor {
     func stopPolling() {
         pollTask?.cancel(); clockTask?.cancel()
     }
+    /// Deletes what this host keeps in preferences. Only for a host that is being removed, not one being edited.
+    func forgetStoredState() {
+        defaults.removeObject(forKey: Self.lastSeenKey(profile.id))
+        containerAlertMutes.removeAll()
+    }
 
     /// Metrics and service probes together. Probes use plain HTTP to the linked services, so they run beside the
     /// Prometheus query rather than after it and are not lost when Prometheus is unreachable.

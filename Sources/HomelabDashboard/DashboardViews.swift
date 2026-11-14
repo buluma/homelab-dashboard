@@ -523,6 +523,7 @@ private struct ContainerAlertMuteMenu: View {
 struct PreferencesView: View {
     @Bindable var model: AppModel
     @State private var editing: HostProfile?
+    @State private var pendingRemoval: HostProfile?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -544,7 +545,7 @@ struct PreferencesView: View {
                         }
                         Spacer()
                         Button("Edit") { editing = monitor.profile }
-                        Button("Remove", role: .destructive) { try? model.remove(monitor.profile.id) }
+                        Button("Remove", role: .destructive) { pendingRemoval = monitor.profile }
                             .disabled(model.monitors.count == 1)
                     }
                 }
@@ -597,6 +598,14 @@ struct PreferencesView: View {
         }
         .sheet(item: $editing) { profile in
             HostEditor(profile: profile) { try model.save($0) }
+        }
+        .confirmationDialog("Remove \(pendingRemoval?.name ?? "")?",
+                            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            presenting: pendingRemoval) { profile in
+            Button("Remove \(profile.name)", role: .destructive) { try? model.remove(profile.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Its profile, last seen time and muted container alerts are deleted. Nothing changes on the host itself.")
         }
     }
 }

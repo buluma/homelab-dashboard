@@ -262,6 +262,7 @@ final class AppModel {
         guard monitors.count > 1 else { throw ProfileError.lastHost }
         guard let index = monitors.firstIndex(where: { $0.profile.id == id }) else { return }
         monitors[index].stopPolling()
+        monitors[index].forgetStoredState()
         monitors.remove(at: index)
         backHistory.removeAll { $0.hostID == id }
         forwardHistory.removeAll { $0.hostID == id }
