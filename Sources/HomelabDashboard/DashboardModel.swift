@@ -59,12 +59,11 @@ final class HostMonitor {
     let profile: HostProfile
     private(set) var endpoint: String
     private(set) var nodeInstance: String
-    var interval: Double { didSet { defaults.set(interval, forKey: "pollInterval"); startPolling() } }
-    var diskThreshold: Double { didSet { defaults.set(diskThreshold, forKey: "diskThreshold") } }
-    var accent: Accent { didSet { defaults.set(accent.rawValue, forKey: "accent") } }
-    var appearance: String { didSet { defaults.set(appearance, forKey: "appearance") } }
-    var clearGlass: Bool { didSet { defaults.set(clearGlass, forKey: "clearGlass") } }
-    var showTray: Bool { didSet { defaults.set(showTray, forKey: "showTray") } }
+    /// App-wide preferences, shared with every other monitor. Changed through `AppModel`.
+    let settings: AppSettings
+    var interval: Double { settings.interval }
+    var diskThreshold: Double { settings.diskThreshold }
+    var accent: Accent { settings.accent }
 
     private(set) var metrics = HostMetrics()
     private(set) var targets: [MonitoredTarget] = []
@@ -113,10 +112,7 @@ final class HostMonitor {
     /// Raspberry Pi firmware starts throttling at 80°C, so warn a little earlier.
     static let cpuTemperatureLimit = 75.0
 
-    var colorScheme: ColorScheme? {
-        appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil
-    }
-    var glass: Glass { clearGlass ? .clear : .regular }
+    var glass: Glass { settings.glass }
     var isStale: Bool {
         guard let lastUpdated else { return true }
         return error != nil || now.timeIntervalSince(lastUpdated) > max(90, interval * 3)
@@ -242,21 +238,16 @@ final class HostMonitor {
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
     init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared,
-         runner: any SSHRunner = ProcessSSHRunner.standard) {
+         runner: any SSHRunner = ProcessSSHRunner.standard, settings: AppSettings? = nil) {
         self.profile = profile
         self.defaults = defaults
+        self.settings = settings ?? AppSettings(defaults: defaults)
         self.session = session
         self.runner = runner
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
         lastSeen = defaults.object(forKey: Self.lastSeenKey(profile.id)) as? Date
-        interval = max(15, min(120, defaults.object(forKey: "pollInterval") as? Double ?? 30))
-        diskThreshold = max(50, min(99, defaults.object(forKey: "diskThreshold") as? Double ?? 80))
-        accent = Accent(rawValue: defaults.string(forKey: "accent") ?? "") ?? .blue
-        appearance = defaults.string(forKey: "appearance") ?? "System"
-        clearGlass = defaults.bool(forKey: "clearGlass")
-        showTray = defaults.object(forKey: "showTray") as? Bool ?? true
         if startImmediately { startPolling(); startClock() }
     }
 

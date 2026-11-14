@@ -145,36 +145,43 @@ final class AppModel {
         let attention = attentionCount == 0 ? "all clear" : "\(attentionCount) " + (attentionCount == 1 ? "needs attention" : "need attention")
         return hosts + " · " + attention
     }
+    let settings: AppSettings
     var interval: Double {
-        get { monitors[0].interval }
-        set { for monitor in monitors { monitor.interval = newValue } }
+        get { settings.interval }
+        set {
+            settings.interval = newValue
+            // A new interval takes effect now rather than after the current wait.
+            if autoStart { for monitor in monitors { monitor.startPolling() } }
+        }
     }
     var diskThreshold: Double {
-        get { monitors[0].diskThreshold }
-        set { for monitor in monitors { monitor.diskThreshold = newValue } }
+        get { settings.diskThreshold }
+        set { settings.diskThreshold = newValue }
     }
     var accent: Accent {
-        get { monitors[0].accent }
-        set { for monitor in monitors { monitor.accent = newValue } }
+        get { settings.accent }
+        set { settings.accent = newValue }
     }
     var appearance: String {
-        get { monitors[0].appearance }
-        set { for monitor in monitors { monitor.appearance = newValue } }
+        get { settings.appearance }
+        set { settings.appearance = newValue }
     }
     var clearGlass: Bool {
-        get { monitors[0].clearGlass }
-        set { for monitor in monitors { monitor.clearGlass = newValue } }
+        get { settings.clearGlass }
+        set { settings.clearGlass = newValue }
     }
     var showTray: Bool {
-        get { monitors[0].showTray }
-        set { for monitor in monitors { monitor.showTray = newValue } }
+        get { settings.showTray }
+        set { settings.showTray = newValue }
     }
-    var colorScheme: ColorScheme? { monitors[0].colorScheme }
+    var colorScheme: ColorScheme? { settings.colorScheme }
 
     init(defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared, seedBuiltIns: Bool = true,
          runner: any SSHRunner = ProcessSSHRunner.standard) {
         self.defaults = defaults; self.session = session; self.runner = runner; autoStart = startImmediately
         notifications = AlertNotifications(defaults: defaults)
+        let settings = AppSettings(defaults: defaults)
+        self.settings = settings
         let stored = defaults.data(forKey: "hostProfiles")
         let saved = stored.flatMap { try? JSONDecoder().decode([HostProfile].self, from: $0) }
         let valid = (saved ?? []).compactMap { try? $0.validated() }
@@ -217,7 +224,7 @@ final class AppModel {
             }
             defaults.set(1, forKey: "sshTargetsVersion")
         }
-        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner) }
+        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner, settings: settings) }
         let initialID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
         destination = Destination(page: .fleet, hostID: initialID)
@@ -249,7 +256,7 @@ final class AppModel {
     func select(_ id: UUID) { navigate(to: page, hostID: id) }
     func save(_ profile: HostProfile) throws {
         let profile = try profile.validated()
-        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner)
+        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner, settings: settings)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {
             monitors[index].stopPolling()

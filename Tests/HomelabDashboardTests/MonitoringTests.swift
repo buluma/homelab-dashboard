@@ -274,6 +274,28 @@ struct MonitoringTests {
         #expect(model.monitors[0].isContainerAlertMuted("grafana"))
     }
 
+    @MainActor @Test func appWideSettingsAreSharedByEveryHostAndPersisted() throws {
+        let suite = "HomelabSettings-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(500.0, forKey: "pollInterval") // Out of range values are clamped on load.
+        defaults.set(try JSONEncoder().encode([HostProfile.controller, .piHole]), forKey: "hostProfiles")
+        let model = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(model.interval == 120)
+        #expect(model.monitors.allSatisfy { $0.settings === model.settings })
+        model.diskThreshold = 60
+        model.interval = 15
+        model.accent = .orange
+        #expect(model.monitors.allSatisfy { $0.diskThreshold == 60 && $0.interval == 15 && $0.accent == .orange })
+        try model.save(HostProfile(name: "Extra", endpoint: "https://metrics.example", nodeInstance: "extra:9100"))
+        #expect(model.selected.settings === model.settings)
+        #expect(model.selected.diskThreshold == 60)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, seedBuiltIns: false)
+        #expect(reloaded.diskThreshold == 60)
+        #expect(reloaded.interval == 15)
+        #expect(reloaded.accent == .orange)
+    }
+
     @MainActor @Test func builtInHostsSeedOnceAndPreserveOlderProfiles() throws {
         let suite = "HomelabSeed-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
