@@ -451,7 +451,9 @@ struct ServicesView: View {
             .padding(30).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .searchable(text: $search, prompt: "Find a service or container")
-        .task(id: model.profile.id) {
+        // Keyed on the monitor itself: saving a host replaces its monitor under the same profile id, and a task
+        // keyed on that id would keep refreshing the replaced one.
+        .task(id: ObjectIdentifier(model)) {
             // Docker state is fetched over SSH, so only while this page is on screen.
             while !Task.isCancelled {
                 await model.refreshInventory()
