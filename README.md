@@ -1,6 +1,6 @@
 # Homelab Dashboard
 
-A native Swift 6 macOS homelab dashboard with a collapsible sidebar, Fleet, Overview and Services sections, Settings, and a health panel in the menu bar. Built with SwiftUI and Apple's native Liquid Glass. No third-party dependencies.
+A native Swift 6 macOS homelab dashboard with a collapsible sidebar, Fleet, Overview and Services sections, Settings, and a health panel in the menu bar. It runs as a menu bar app without a Dock icon; use Fleet, Overview or Services in the menu bar panel to open the main window. Built with SwiftUI and Apple's native Liquid Glass. No third-party dependencies.
 
 Developed from the [Liquid Glass demo](https://github.com/buluma/liquid-glass), which remains a separate, minimal UI example.
 
