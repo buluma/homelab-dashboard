@@ -494,14 +494,14 @@ final class HostMonitor {
 
 enum ServiceLinks {
     static func title(for job: String) -> String {
-        ["node-exporter": "Host metrics", "cadvisor": "Container metrics", "tgdl": "Telegram Downloader",
+        ["node-exporter": "Host metrics", "cadvisor": "Container metrics",
          "redmine-dashboard": "Redmine Dashboard", "adsb-feeder": "ADS-B feeder",
          "postgres": "PostgreSQL", "qdrant": "Qdrant", "grafana": "Grafana",
          "caddy": "Caddy", "prometheus": "Prometheus"][job] ?? job
     }
     static let destinations: [(String, Int, String)] = [
         ("Grafana", 3000, "/"), ("Portainer", 9000, "/"), ("Immich", 2283, "/"),
-        ("Rollcall", 8012, "/"), ("Telegram Downloader", 3003, "/"),
+        ("Rollcall", 8012, "/"),
         ("Redmine Dashboard", 3001, "/"), ("Ollama Web UI", 8087, "/")
     ]
     static func url(host: String, port: Int, path: String = "/") -> URL? {
