@@ -13,7 +13,7 @@ protocol SSHRunner: Sendable {
 }
 
 enum DockerError: LocalizedError, Equatable {
-    case invalidTarget, invalidContainer, invalidSince, notConfigured, timedOut
+    case invalidTarget, invalidContainer, invalidSince, notConfigured, timedOut, outputLimit
     case hostKey, unreachable, unresolved, refused, authentication, dockerMissing, permission
     case remote(String)
 
@@ -24,6 +24,7 @@ enum DockerError: LocalizedError, Equatable {
         case .invalidSince: "Log resume time is not a valid timestamp."
         case .notConfigured: "Set an SSH target for this host in Settings to use logs and restart."
         case .timedOut: "The host did not answer in time. The command may still have run; check the container before retrying."
+        case .outputLimit: "SSH output exceeded the memory limit."
         case .hostKey: "SSH host key is not trusted yet. Run ssh to this host once in Terminal, check the fingerprint, then retry."
         case .unreachable: "Cannot reach this host over SSH. Check Tailscale and the SSH target."
         case .unresolved: "SSH cannot resolve this host name. Check the SSH target in the host's settings."
@@ -118,12 +119,16 @@ struct LogLine: Identifiable, Equatable, Sendable {
 /// Bounded log storage: the newest `capacity` lines, with escape codes removed.
 struct LogBuffer: Sendable {
     let capacity: Int
+    let byteCapacity: Int
+    private var bytes = 0
     private(set) var lines: [LogLine] = []
     private(set) var total = 0
     var droppedCount: Int { total - lines.count }
     var lastTimestamp: String? { lines.last.flatMap { Self.timestamp(in: $0.text) } }
 
-    init(capacity: Int = 5000) { self.capacity = max(1, capacity) }
+    init(capacity: Int = 5000, byteCapacity: Int = 4 * 1024 * 1024) {
+        self.capacity = max(1, capacity); self.byteCapacity = max(1, byteCapacity)
+    }
 
     mutating func append(_ line: String) { append(contentsOf: [line]) }
 
@@ -132,11 +137,20 @@ struct LogBuffer: Sendable {
         guard !newLines.isEmpty else { return }
         for line in newLines {
             total += 1
-            lines.append(LogLine(number: total, text: Self.clean(line)))
+            let cleaned = Self.clean(line)
+            var bounded = String(decoding: cleaned.utf8.prefix(byteCapacity), as: UTF8.self)
+            while bounded.utf8.count > byteCapacity { bounded.removeLast() }
+            lines.append(LogLine(number: total, text: bounded))
+            bytes += bounded.utf8.count
         }
-        if lines.count > capacity { lines.removeFirst(lines.count - capacity) }
+        var removeCount = 0
+        while lines.count - removeCount > capacity || bytes > byteCapacity {
+            bytes -= lines[removeCount].text.utf8.count
+            removeCount += 1
+        }
+        if removeCount > 0 { lines.removeFirst(removeCount) }
     }
-    mutating func clear() { lines.removeAll() }
+    mutating func clear() { lines.removeAll(); bytes = 0 }
 
     static func clean(_ line: String) -> String {
         guard line.contains("\u{1B}") else { return line }
@@ -153,6 +167,8 @@ struct LogBuffer: Sendable {
 struct ProcessSSHRunner: SSHRunner {
     var executable = URL(fileURLWithPath: "/usr/bin/ssh")
     var timeout: TimeInterval = 60
+    var outputLimit = 4 * 1024 * 1024
+    var lineLimit = 16 * 1024
     /// Resolved on each call, so the directory is only prepared once real ssh is about to run.
     var sharing: (@Sendable () -> ConnectionSharing?)?
 
@@ -198,6 +214,17 @@ struct ProcessSSHRunner: SSHRunner {
 
     private func fullArguments(_ arguments: [String]) -> [String] { (sharing?()?.options ?? []) + arguments }
 
+    private static func readBounded(_ handle: FileHandle, limit: Int) -> (Data, Bool) {
+        var result = Data()
+        var overflow = false
+        while let chunk = try? handle.read(upToCount: 16 * 1024), !chunk.isEmpty {
+            let remaining = max(0, limit - result.count)
+            result.append(chunk.prefix(remaining))
+            if chunk.count > remaining { overflow = true }
+        }
+        return (result, overflow)
+    }
+
     func run(arguments: [String]) async throws -> SSHResult {
         let job = Job(executable: executable, arguments: fullArguments(arguments))
         let timer = Task.detached { [timeout] in
@@ -210,10 +237,11 @@ struct ProcessSSHRunner: SSHRunner {
         let result = try await withTaskCancellationHandler {
             try await Task.detached {
                 try job.start()
-                let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
-                let stdout = (try? job.out.fileHandleForReading.readToEnd()) ?? Data()
-                let errData = await stderr.value
+                let stderr = Task.detached { Self.readBounded(job.err.fileHandleForReading, limit: outputLimit) }
+                let (stdout, stdoutOverflow) = Self.readBounded(job.out.fileHandleForReading, limit: outputLimit)
+                let (errData, stderrOverflow) = await stderr.value
                 await job.waitForExit()
+                guard !stdoutOverflow, !stderrOverflow else { throw DockerError.outputLimit }
                 return SSHResult(status: job.process.terminationStatus,
                                  stdout: String(decoding: stdout, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
             }.value
@@ -225,21 +253,35 @@ struct ProcessSSHRunner: SSHRunner {
     }
 
     func stream(arguments: [String]) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
+        AsyncThrowingStream(bufferingPolicy: .bufferingOldest(512)) { continuation in
             let job = Job(executable: executable, arguments: fullArguments(arguments))
             let task = Task.detached {
                 do {
                     try job.start()
-                    let stderr = Task.detached { (try? job.err.fileHandleForReading.readToEnd()) ?? Data() }
-                    for try await line in job.out.fileHandleForReading.bytes.lines { continuation.yield(line) }
-                    let errData = await stderr.value
+                    let stderr = Task.detached { Self.readBounded(job.err.fileHandleForReading, limit: outputLimit) }
+                    var line = [UInt8]()
+                    var truncated = false
+                    func emit() throws {
+                        var text = String(decoding: line, as: UTF8.self)
+                        if truncated { text += " [line truncated]" }
+                        if case .dropped = continuation.yield(text) { throw DockerError.outputLimit }
+                        line.removeAll(keepingCapacity: true); truncated = false
+                    }
+                    for try await byte in job.out.fileHandleForReading.bytes {
+                        if byte == 10 { try emit() }
+                        else if line.count < max(1, lineLimit) { line.append(byte) }
+                        else { truncated = true }
+                    }
+                    if !line.isEmpty || truncated { try emit() }
+                    let (errData, stderrOverflow) = await stderr.value
                     await job.waitForExit()
                     if Task.isCancelled { continuation.finish(); return }
+                    if stderrOverflow { throw DockerError.outputLimit }
                     let status = job.process.terminationStatus
                     if status == 0 { continuation.finish() } else {
                         continuation.finish(throwing: DockerSSH.error(for: SSHResult(status: status, stdout: "", stderr: String(decoding: errData, as: UTF8.self))))
                     }
-                } catch { continuation.finish(throwing: error) }
+                } catch { job.stop(); continuation.finish(throwing: error) }
             }
             continuation.onTermination = { _ in task.cancel(); job.stop() }
         }

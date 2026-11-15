@@ -51,6 +51,25 @@ struct TargetResponse: Decodable, Sendable {
     let activeTargets: [MonitoredTarget]
 }
 
+/// Share only requests already in flight; each later refresh still checks Prometheus afresh.
+actor TargetRequests {
+    private var inFlight: [URL: Task<[MonitoredTarget], Error>] = [:]
+
+    func targets(for client: PrometheusClient) async throws -> [MonitoredTarget] {
+        if let task = inFlight[client.baseURL] { return try await task.value }
+        let task = Task { try await client.targets() }
+        inFlight[client.baseURL] = task
+        do {
+            let result = try await task.value
+            inFlight[client.baseURL] = nil
+            return result
+        } catch {
+            inFlight[client.baseURL] = nil
+            throw error
+        }
+    }
+}
+
 struct MonitoredTarget: Decodable, Sendable, Identifiable {
     let labels: [String: String]
     let health: String

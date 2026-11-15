@@ -135,6 +135,13 @@ struct DockerSSHTests {
         #expect(buffer.lastTimestamp == "2026-10-10T10:00:02.5Z")
     }
 
+    @Test func logBufferBoundsBytesAsWellAsLineCount() {
+        var buffer = LogBuffer(capacity: 10, byteCapacity: 8)
+        buffer.append(contentsOf: ["1234", "5678", "abc"])
+        #expect(buffer.lines.map(\.text) == ["5678", "abc"])
+        #expect(buffer.droppedCount == 1)
+    }
+
     @Test func profilesDecodeWithoutSSHTargetAndRejectBadOnes() throws {
         let json = #"{"id":"7B1C8F2E-3D0B-4B8F-A0F1-0A1B2C3D4E5F","name":"Old","endpoint":"http://100.1.1.1:9091","nodeJob":"node-exporter","nodeInstance":"n:9100","containerJob":"cadvisor","containerInstance":"","linkHost":"","showServiceLinks":false,"showAllTargets":false}"#
         let old = try JSONDecoder().decode(HostProfile.self, from: Data(json.utf8))
@@ -482,6 +489,32 @@ struct DockerSSHTests {
             #expect(result.status == 3)
             #expect(result.stdout == "args:-o BatchMode=yes -- pi@host docker restart x\n")
             #expect(result.stderr == "oops\n")
+        }
+    }
+
+    @Test func runnerRejectsOversizedCommandOutput() async throws {
+        try await withStub("head -c 4096 /dev/zero") { stub, _ in
+            await #expect(throws: DockerError.outputLimit) {
+                _ = try await ProcessSSHRunner(executable: stub, outputLimit: 1024).run(arguments: [])
+            }
+        }
+    }
+
+    @Test func runnerRejectsOversizedStderr() async throws {
+        try await withStub("head -c 4096 /dev/zero >&2") { stub, _ in
+            await #expect(throws: DockerError.outputLimit) {
+                _ = try await ProcessSSHRunner(executable: stub, outputLimit: 1024).run(arguments: [])
+            }
+        }
+    }
+
+    @Test func streamTruncatesOversizedLines() async throws {
+        try await withStub("head -c 4096 /dev/zero; printf '\\n'") { stub, _ in
+            var lines: [String] = []
+            for try await line in ProcessSSHRunner(executable: stub, lineLimit: 128).stream(arguments: []) { lines.append(line) }
+            #expect(lines.count == 1)
+            #expect(lines[0].contains("[line truncated]"))
+            #expect(lines[0].utf8.count < 160)
         }
     }
 

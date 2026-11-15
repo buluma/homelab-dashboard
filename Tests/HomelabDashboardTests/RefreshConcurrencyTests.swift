@@ -51,6 +51,21 @@ private final class SlowSideQueries: URLProtocol, @unchecked Sendable {
 
 @Suite(.serialized)
 struct RefreshConcurrencyTests {
+    @Test func simultaneousTargetRequestsShareOnlyTheInFlightFetch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TargetRequestStub.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        TargetRequestStub.count.withLock { $0 = 0 }
+        let client = PrometheusClient(baseURL: URL(string: "http://example.test")!, session: session)
+        let requests = TargetRequests()
+        async let first = requests.targets(for: client)
+        async let second = requests.targets(for: client)
+        _ = try await (first, second)
+        #expect(TargetRequestStub.count.withLock { $0 } == 1)
+        _ = try await requests.targets(for: client)
+        #expect(TargetRequestStub.count.withLock { $0 } == 2)
+    }
     @MainActor @Test func piHoleAndDriveTemperatureQueriesRunTogether() async throws {
         let suite = "HomelabConcurrency-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -75,4 +90,20 @@ struct RefreshConcurrencyTests {
         #expect(monitor.driveTemperatures == [DriveTemperature(name: "nvme0", celsius: 41)])
         #expect(monitor.driveTemperatureError == nil)
     }
+}
+
+private final class TargetRequestStub: URLProtocol, @unchecked Sendable {
+    static let count = Mutex(0)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.count.withLock { $0 += 1 }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [self] in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(#"{"status":"success","data":{"activeTargets":[]}}"#.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
 }

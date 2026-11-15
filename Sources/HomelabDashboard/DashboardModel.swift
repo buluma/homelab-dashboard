@@ -95,6 +95,7 @@ final class HostMonitor {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let targetRequests: TargetRequests
     @ObservationIgnored private let runner: any SSHRunner
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var clockTask: Task<Void, Never>?
@@ -235,11 +236,12 @@ final class HostMonitor {
     var host: String { profile.linkHost.isEmpty ? (URLComponents(string: endpoint)?.host ?? profile.name) : profile.linkHost }
 
     init(profile: HostProfile, defaults: UserDefaults = .standard, startImmediately: Bool = true, session: URLSession = .shared,
-         runner: any SSHRunner = ProcessSSHRunner.standard, settings: AppSettings? = nil) {
+         runner: any SSHRunner = ProcessSSHRunner.standard, settings: AppSettings? = nil, targetRequests: TargetRequests = TargetRequests()) {
         self.profile = profile
         self.defaults = defaults
         self.settings = settings ?? AppSettings(defaults: defaults)
         self.session = session
+        self.targetRequests = targetRequests
         self.runner = runner
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
@@ -368,7 +370,7 @@ final class HostMonitor {
         do {
             let client = PrometheusClient(baseURL: try PrometheusClient.endpoint(endpoint), session: session)
             async let hostResult = client.query(MetricsQueries.host(instance: instance, job: profile.nodeJob))
-            async let targetResult = client.targets()
+            async let targetResult = targetRequests.targets(for: client)
             async let containerResult: [Series] = profile.containerInstance.isEmpty ? [] : client.query(MetricsQueries.containers(instance: profile.containerInstance, job: profile.containerJob))
             // Started beside the host query and read after it, so a slow exporter delays the alerts below by one
             // wait instead of one per query. Their failures are kept apart: they must not cost the host snapshot.
