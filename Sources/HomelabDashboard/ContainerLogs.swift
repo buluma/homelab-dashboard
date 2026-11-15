@@ -13,6 +13,7 @@ final class ContainerLogSession {
     // Lines wait here and reach `buffer` in batches, so a chatty container redraws the view about ten times a second
     // instead of once per line.
     @ObservationIgnored private var pending: [String] = []
+    @ObservationIgnored private var pendingBytes = 0
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private(set) var flushCount = 0
 
@@ -57,11 +58,14 @@ final class ContainerLogSession {
     }
     func clear() {
         pending.removeAll()
+        pendingBytes = 0
         buffer.clear()
     }
 
     private func enqueue(_ line: String) {
         pending.append(line)
+        pendingBytes += line.utf8.count
+        if pending.count >= 8192 || pendingBytes >= 4 * 1024 * 1024 { flush(); return }
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
@@ -74,6 +78,7 @@ final class ContainerLogSession {
         guard !pending.isEmpty else { return }
         buffer.append(contentsOf: pending)
         pending.removeAll(keepingCapacity: true)
+        pendingBytes = 0
         flushCount += 1
     }
 

@@ -142,6 +142,7 @@ final class AppModel {
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let targetRequests = TargetRequests()
     @ObservationIgnored private let runner: any SSHRunner
     @ObservationIgnored private let autoStart: Bool
 
@@ -238,7 +239,8 @@ final class AppModel {
             }
             defaults.set(1, forKey: "sshTargetsVersion")
         }
-        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner, settings: settings) }
+        let targetRequests = self.targetRequests
+        monitors = profiles.map { HostMonitor(profile: $0, defaults: defaults, startImmediately: startImmediately, session: session, runner: runner, settings: settings, targetRequests: targetRequests) }
         let initialID = defaults.string(forKey: "selectedHostID").flatMap(UUID.init(uuidString:))
             .flatMap { id in profiles.contains { $0.id == id } ? id : nil } ?? profiles[0].id
         destination = Destination(page: .fleet, hostID: initialID)
@@ -278,7 +280,7 @@ final class AppModel {
             persist()
             return
         }
-        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner, settings: settings)
+        let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner, settings: settings, targetRequests: targetRequests)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {
             monitors[index].stopPolling()
