@@ -9,6 +9,9 @@ private final class ProbeStub: URLProtocol, @unchecked Sendable {
     static let replies = Mutex<[Int: Reply]>([:])
     static let probed = Mutex<[URLRequest]>([])
     static let prometheusDown = Mutex(false)
+    /// Probes to these ports are answered only after `release` is signalled, so a test can act while one is in flight.
+    static let held = Mutex<Set<Int>>([])
+    static let release = DispatchSemaphore(value: 0)
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -32,6 +35,13 @@ private final class ProbeStub: URLProtocol, @unchecked Sendable {
             return
         }
         Self.probed.withLock { $0.append(request) }
+        if Self.held.withLock({ $0.contains(url.port ?? 80) }) {
+            DispatchQueue.global().async { Self.release.wait(); self.reply(to: url) }
+        } else {
+            reply(to: url)
+        }
+    }
+    private func reply(to url: URL) {
         switch Self.replies.withLock({ $0[url.port ?? 80] }) ?? .fail(.cannotConnectToHost) {
         case .status(let code):
             let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
@@ -230,6 +240,121 @@ struct ServiceProbeTests {
         await monitor.refreshProbes()
         #expect(serviceAlerts(monitor).count == 1)
         #expect(!monitor.activity.contains { $0.text.contains("Resolved") })
+    }
+
+    @MainActor @Test func retiredServiceStaysUnprobedAndCanBeRestored() async throws {
+        let (model, monitor, defaults) = try await modelWithFailingServices()
+        let link = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(link.id)
+        #expect(serviceAlerts(monitor).count == 1)
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: Portainer") })
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH()).selected
+        #expect(reloaded.retiredServices.contains(link))
+        ProbeStub.probed.withLock { $0 = [] }
+        await reloaded.refreshProbes()
+        #expect(!ProbeStub.probed.withLock { $0 }.contains { $0.url?.port == 9000 })
+        reloaded.restoreService(link.id)
+        await reloaded.refreshProbes()
+        #expect(ProbeStub.probed.withLock { $0 }.contains { $0.url?.port == 9000 })
+        _ = model
+    }
+
+    @MainActor @Test func aProbeInFlightWhenAServiceIsRetiredDoesNotBringItsAlertBack() async throws {
+        let (model, monitor, _) = try await modelWithFailingServices()
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        ProbeStub.probed.withLock { $0 = [] }
+        ProbeStub.held.withLock { $0 = [9000] }
+        defer { ProbeStub.held.withLock { $0 = [] } }
+        let probing = Task { await monitor.refreshProbes() }
+        while !ProbeStub.probed.withLock({ $0.contains { $0.url?.port == 9000 } }) { try await Task.sleep(for: .milliseconds(5)) }
+        monitor.retireService(portainer.id)
+        ProbeStub.release.signal()
+        await probing.value
+
+        #expect(monitor.probeResults[portainer.id] == nil)
+        #expect(serviceAlerts(monitor).map(\.message) == ["Grafana is not responding: HTTP 502."])
+        _ = model
+    }
+
+    @MainActor @Test func restoringAServiceIsRecordedInActivity() async throws {
+        let (model, monitor, _) = try await modelWithFailingServices()
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(portainer.id)
+        monitor.restoreService(portainer.id)
+        #expect(monitor.activity.contains { $0.text == "Restored service check for Portainer." })
+        #expect(monitor.dashboardLinks.contains(portainer))
+        _ = model
+    }
+
+    @MainActor @Test func aStoppedMonitorStaysStoppedWhenEditedOrRestored() async throws {
+        let defaults = UserDefaults(suiteName: "probe-stopped-\(UUID().uuidString)")!
+        let monitor = HostMonitor(profile: .controller, defaults: defaults, startImmediately: true, session: stubbedSession(), runner: NoSSH())
+        #expect(monitor.isPolling)
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(portainer.id)
+        monitor.stopPolling()
+        monitor.restoreService(portainer.id)
+        #expect(!monitor.isPolling)
+        var edited = monitor.profile
+        edited.name = "Core"
+        monitor.apply(edited)
+        #expect(!monitor.isPolling)
+    }
+
+    @MainActor @Test func editingARetiredLinkKeepsItRetired() async throws {
+        let (model, monitor, defaults) = try await modelWithFailingServices()
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        let grafana = try #require(monitor.profile.dashboardLinks.first { $0.title == "Grafana" })
+        monitor.retireService(portainer.id)
+        monitor.retireService(grafana.id)
+        var edited = monitor.profile
+        edited.customLinks = edited.customLinks?.map { link in
+            switch link.title {
+            case "Portainer": DashboardLink(title: "Portainer", address: "http://controller.example:9000/")
+            case "Grafana": DashboardLink(title: "Dashboards", address: link.address)
+            default: link
+            }
+        }
+        try model.save(edited)
+
+        #expect(Set(monitor.retiredServices.map(\.title)) == ["Portainer", "Dashboards"], "a new address or title is the same service")
+        ProbeStub.probed.withLock { $0 = [] }
+        await monitor.refreshProbes()
+        #expect(!ProbeStub.probed.withLock { $0 }.contains { $0.url?.port == 9000 || $0.url?.port == 3000 })
+        #expect(serviceAlerts(monitor).isEmpty)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH()).selected
+        #expect(Set(reloaded.retiredServices.map(\.title)) == ["Portainer", "Dashboards"])
+    }
+
+    @MainActor @Test func retiredLinkKeepsItsStateWhenTheMetricSourceChanges() async throws {
+        let (model, monitor, _) = try await modelWithFailingServices()
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(portainer.id)
+        var edited = monitor.profile
+        edited.nodeInstance = "other:9100"
+        edited.customLinks = edited.customLinks?.map {
+            $0.title == "Portainer" ? DashboardLink(title: "Portainer", address: "http://controller.example:9000/") : $0
+        }
+        try model.save(edited)
+        #expect(model.selected !== monitor)
+        #expect(model.selected.retiredServices.map(\.title) == ["Portainer"])
+    }
+
+    @MainActor @Test func removingARetiredLinkForgetsItsRetirement() async throws {
+        let (model, monitor, defaults) = try await modelWithFailingServices()
+        let portainer = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(portainer.id)
+        var edited = monitor.profile
+        edited.customLinks?.removeAll { $0.title == "Portainer" }
+        try model.save(edited)
+        #expect(monitor.retiredServices.isEmpty)
+
+        edited.customLinks?.append(portainer)
+        try model.save(edited)
+        #expect(monitor.retiredServices.isEmpty, "a link added again starts checked")
+        #expect(monitor.dashboardLinks.contains(portainer))
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH()).selected
+        #expect(reloaded.retiredServices.isEmpty)
     }
 
     @MainActor @Test func pointingAHostAtAnotherMetricSourceStartsItFresh() async throws {

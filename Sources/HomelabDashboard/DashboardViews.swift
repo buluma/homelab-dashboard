@@ -181,13 +181,13 @@ struct OverviewView: View {
                     }
                     .buttonStyle(.glass).disabled(model.isRefreshing)
                     .glassEffectID("refresh", in: glassNamespace)
-                    if !model.profile.dashboardLinks.isEmpty { Button {
+                    if !model.dashboardLinks.isEmpty { Button {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { showQuickLinks.toggle() }
                     } label: {
                         Label("Dashboards", systemImage: showQuickLinks ? "minus" : "plus").padding(6)
                     }
                     .buttonStyle(.glass).glassEffectID("links", in: glassNamespace) }
-                    if showQuickLinks, let shortcut = model.profile.dashboardLinks.first, let destination = shortcut.url {
+                    if showQuickLinks, let shortcut = model.dashboardLinks.first, let destination = shortcut.url {
                         Link(destination: destination) { Label(shortcut.title, systemImage: "arrow.up.right").padding(12) }
                             .glassEffect(model.glass.interactive(), in: .capsule)
                             .glassEffectID("grafana", in: glassNamespace)
@@ -259,7 +259,7 @@ struct ServicesView: View {
         return containerSort?.sorted(rows, at: model.now, sourceLive: containerSourceLive) ?? rows
     }
     private var serviceSummary: String {
-        let results = model.profile.dashboardLinks.compactMap { model.probeResults[$0.id] }
+        let results = model.dashboardLinks.compactMap { model.probeResults[$0.id] }
         guard !results.isEmpty else { return "Checking…" }
         return "\(results.filter(\.isUp).count)/\(results.count) responding"
     }
@@ -306,11 +306,11 @@ struct ServicesView: View {
                 PageIntro(eyebrow: "Behind the scenes", title: "Services",
                           subtitle: "Scrape health and container observations from the selected host’s monitoring stack.")
                 ConnectionBanner(model: model)
-                if !model.profile.dashboardLinks.isEmpty { Panel {
+                if !model.dashboardLinks.isEmpty { Panel {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Open a dashboard").font(.headline)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 170))], alignment: .leading, spacing: 12) {
-                            ForEach(model.profile.dashboardLinks) { destination in
+                            ForEach(model.dashboardLinks) { destination in
                                 if let url = destination.url {
                                     Link(destination: url) {
                                         Label(destination.title, systemImage: "arrow.up.right")
@@ -332,7 +332,7 @@ struct ServicesView: View {
                         }
                         Text("A service is up when it answers over HTTP with anything below 500, including a login page. It is down after two failed checks in a row. This tests that something is listening, not that every feature works.")
                             .font(.caption).foregroundStyle(.secondary)
-                        ForEach(model.profile.dashboardLinks) { link in
+                        ForEach(model.dashboardLinks) { link in
                             let result = model.probeResults[link.id]
                             HStack(spacing: 14) {
                                 Circle().fill(result.map { $0.isUp ? Color.green : Color.red } ?? Color.gray).frame(width: 8, height: 8)
@@ -349,7 +349,7 @@ struct ServicesView: View {
                                     .foregroundStyle(result?.isUp == false ? Color.red : Color.primary)
                                     .frame(width: 150, alignment: .trailing)
                             }
-                            if link.id != model.profile.dashboardLinks.last?.id { Divider() }
+                            if link.id != model.dashboardLinks.last?.id { Divider() }
                         }
                     }
                 }
@@ -484,8 +484,29 @@ private struct InventorySource: Hashable {
 struct DismissContainerStopButton: View {
     var model: HostMonitor
     var alert: MonitorAlert
+    @State private var confirmingRetire = false
 
     var body: some View {
+        if alert.kind == .service, alert.id.hasPrefix("service-"),
+           let link = model.dashboardLinks.first(where: { "service-" + $0.id == alert.id }) {
+            // Confirmed inline rather than with a dialog: this button also sits in the menu bar panel, which a modal
+            // dialog can dismiss.
+            if confirmingRetire {
+                Button("Retire \(link.title)", role: .destructive) { confirmingRetire = false; model.retireService(link.id) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Stops checking this service and hides its dashboard shortcut. You can restore it in Settings.")
+                Button("Cancel") { confirmingRetire = false }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            } else {
+                Button("Retire service") { confirmingRetire = true }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Stop checking this service and hide its dashboard shortcut. You can restore it in Settings.")
+                    .accessibilityLabel("Retire \(link.title)")
+            }
+        }
         if let name = alert.stoppedContainerName {
             Button("Dismiss this stop") { model.dismissStoppedContainer(name) }
                 .buttonStyle(.borderless)
@@ -562,6 +583,20 @@ struct PreferencesView: View {
                 }
                 Text("Each host polls independently. Profiles may use separate Prometheus servers or distinct exporter instances on a shared server.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if model.monitors.contains(where: { !$0.retiredServices.isEmpty }) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Retired services").font(.headline)
+                    ForEach(model.monitors, id: \.profile.id) { monitor in
+                        ForEach(monitor.retiredServices) { link in
+                            HStack {
+                                Text("\(monitor.profile.name) · \(link.title)")
+                                Spacer()
+                                Button("Restore") { monitor.restoreService(link.id) }
+                            }
+                        }
+                    }
+                }
             }
             Form {
                 Section("Updates & alerts") {

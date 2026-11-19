@@ -109,6 +109,10 @@ final class HostMonitor {
     @ObservationIgnored private var containerWatch = ContainerWatch()
     @ObservationIgnored private var probeTracker = ProbeTracker()
     private var containerAlertMutes: ContainerAlertMutes
+    private(set) var retiredServiceIDs: Set<String>
+    private static func retiredServicesKey(_ id: UUID) -> String { "retiredServices." + id.uuidString }
+    var dashboardLinks: [DashboardLink] { profile.dashboardLinks.filter { !retiredServiceIDs.contains($0.id) } }
+    var retiredServices: [DashboardLink] { profile.dashboardLinks.filter { retiredServiceIDs.contains($0.id) } }
 
     /// Raspberry Pi firmware starts throttling at 80°C, so warn a little earlier.
     static let cpuTemperatureLimit = 75.0
@@ -184,7 +188,7 @@ final class HostMonitor {
                         "\(stopped.name) stopped unexpectedly, last seen \(formatter.localizedString(for: stopped.lastSeen, relativeTo: now)).")
                 }
             }
-            for link in profile.dashboardLinks where probeTracker.isDown(link.id) {
+            for link in dashboardLinks where probeTracker.isDown(link.id) {
                 let detail = probeTracker.result(for: link.id)?.detail
                 add("service-" + link.id, .service, "\(link.title) is not responding" + (detail.map { ": \($0)." } ?? "."))
             }
@@ -243,6 +247,7 @@ final class HostMonitor {
         self.session = session
         self.targetRequests = targetRequests
         self.runner = runner
+        retiredServiceIDs = Set(defaults.stringArray(forKey: Self.retiredServicesKey(profile.id)) ?? [])
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
@@ -277,6 +282,49 @@ final class HostMonitor {
         record("Dismissed stopped alert for \(name).")
         evaluateAlerts()
     }
+    func retireService(_ id: String) {
+        guard let link = dashboardLinks.first(where: { $0.id == id }) else { return }
+        retiredServiceIDs.insert(id)
+        defaults.set(Array(retiredServiceIDs), forKey: Self.retiredServicesKey(profile.id))
+        lastLiveAlerts.removeAll { $0.id == "service-" + id }
+        alertTracker.dismiss("service-" + id)
+        probeTracker.forget(id)
+        probeResults.removeValue(forKey: id)
+        record("Retired service check for \(link.title).")
+        evaluateAlerts()
+    }
+    /// A link's id is its title and address, so an edit that changes either gives it a new id. A changed link keeps its
+    /// retirement when the edit kept its title (a new address, for example a new link host) or its address (a rename).
+    /// Retirements of links that are gone are dropped, so a link added again later starts checked.
+    static func retiredIDs(_ retired: Set<String>, from old: [DashboardLink], to new: [DashboardLink]) -> Set<String> {
+        let oldIDs = Set(old.map(\.id)), newIDs = Set(new.map(\.id))
+        var result = retired.intersection(oldIDs).intersection(newIDs)
+        var changed = old.filter { !newIDs.contains($0.id) }
+        var added = new.filter { !oldIDs.contains($0.id) }
+        // Every changed link claims its match, not only retired ones, so a retired link cannot take another link's edit.
+        for sameField in [{ (a: DashboardLink, b: DashboardLink) in a.title == b.title }, { $0.address == $1.address }] {
+            for link in changed {
+                guard let match = added.firstIndex(where: { sameField(link, $0) }) else { continue }
+                if retired.contains(link.id) { result.insert(added[match].id) }
+                added.remove(at: match)
+                changed.removeAll { $0.id == link.id }
+            }
+        }
+        return result
+    }
+    /// Stores how this host's retirements carry over to `edited`, for a monitor that is replaced by one for `edited`.
+    func carryRetiredServices(to edited: HostProfile) {
+        defaults.set(Array(Self.retiredIDs(retiredServiceIDs, from: profile.dashboardLinks, to: edited.dashboardLinks)),
+                     forKey: Self.retiredServicesKey(profile.id))
+    }
+    func restoreService(_ id: String) {
+        guard retiredServiceIDs.remove(id) != nil else { return }
+        defaults.set(Array(retiredServiceIDs), forKey: Self.retiredServicesKey(profile.id))
+        if let link = dashboardLinks.first(where: { $0.id == id }) { record("Restored service check for \(link.title).") }
+        evaluateAlerts()
+        // Checked now rather than at the next poll.
+        if pollTask != nil { startPolling() }
+    }
     func muteContainerAlert(_ name: String, duration: ContainerAlertMutes.Duration) {
         let isStopped = stoppedContainers.contains { $0.name == name }
             || inventory.contains { $0.name == name && $0.state != "running" }
@@ -309,13 +357,18 @@ final class HostMonitor {
     }
     func stopPolling() {
         pollTask?.cancel(); clockTask?.cancel()
+        // Cleared so that an edit or a restore does not start a stopped monitor again.
+        pollTask = nil; clockTask = nil
     }
+    var isPolling: Bool { pollTask != nil }
     /// Takes an edit that leaves the metric source alone (name, links, SSH target). The snapshot, history, activity and
     /// alert state all still describe this host, so they are kept.
     func apply(_ edited: HostProfile) {
         let kept = Set(edited.dashboardLinks.map(\.id))
         let removed = profile.dashboardLinks.map(\.id).filter { !kept.contains($0) }
         let sshChanged = edited.sshTarget != profile.sshTarget
+        retiredServiceIDs = Self.retiredIDs(retiredServiceIDs, from: profile.dashboardLinks, to: edited.dashboardLinks)
+        defaults.set(Array(retiredServiceIDs), forKey: Self.retiredServicesKey(profile.id))
         profile = edited
         // A removed link has not recovered: its alert goes away without being reported as resolved.
         for id in removed {
@@ -333,6 +386,7 @@ final class HostMonitor {
     /// Deletes what this host keeps in preferences. Only for a host that is being removed, not one being edited.
     func forgetStoredState() {
         defaults.removeObject(forKey: Self.lastSeenKey(profile.id))
+        defaults.removeObject(forKey: Self.retiredServicesKey(profile.id))
         containerAlertMutes.removeAll()
     }
 
@@ -346,7 +400,7 @@ final class HostMonitor {
 
     /// Checks every linked service over HTTP. Results are shown even before the first snapshot; alerts need a fresh one.
     func refreshProbes() async {
-        let targets = profile.dashboardLinks.compactMap { link in link.url.map { (link.id, $0) } }
+        let targets = dashboardLinks.compactMap { link in link.url.map { (link.id, $0) } }
         guard !targets.isEmpty else { return }
         let prober = ServiceProber(session: session)
         let results = await withTaskGroup(of: (String, ProbeResult).self) { group in
@@ -356,8 +410,9 @@ final class HostMonitor {
             return collected
         }
         guard !Task.isCancelled else { return }
-        for (id, result) in results { probeTracker.record(result, for: id) }
-        probeResults = results
+        let current = results.filter { !retiredServiceIDs.contains($0.key) }
+        for (id, result) in current { probeTracker.record(result, for: id) }
+        probeResults = current
         if !isRefreshing { evaluateAlerts() }
     }
 
