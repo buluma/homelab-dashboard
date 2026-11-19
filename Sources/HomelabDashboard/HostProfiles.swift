@@ -280,6 +280,8 @@ final class AppModel {
             persist()
             return
         }
+        // Written before the replacement is created, because it reads the retired services from preferences.
+        monitors.first { $0.profile.id == profile.id }?.carryRetiredServices(to: profile)
         let monitor = HostMonitor(profile: profile, defaults: defaults, startImmediately: autoStart, session: session, runner: runner, settings: settings, targetRequests: targetRequests)
         wireNotifications(monitor)
         if let index = monitors.firstIndex(where: { $0.profile.id == profile.id }) {

@@ -484,15 +484,28 @@ private struct InventorySource: Hashable {
 struct DismissContainerStopButton: View {
     var model: HostMonitor
     var alert: MonitorAlert
+    @State private var confirmingRetire = false
 
     var body: some View {
         if alert.kind == .service, alert.id.hasPrefix("service-"),
            let link = model.dashboardLinks.first(where: { "service-" + $0.id == alert.id }) {
-            Button("Retire service") { model.retireService(link.id) }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("Stop checking this service. You can restore it in Settings.")
-                .accessibilityLabel("Retire \(link.title)")
+            // Confirmed inline rather than with a dialog: this button also sits in the menu bar panel, which a modal
+            // dialog can dismiss.
+            if confirmingRetire {
+                Button("Retire \(link.title)", role: .destructive) { confirmingRetire = false; model.retireService(link.id) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Stops checking this service and hides its dashboard shortcut. You can restore it in Settings.")
+                Button("Cancel") { confirmingRetire = false }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            } else {
+                Button("Retire service") { confirmingRetire = true }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Stop checking this service and hide its dashboard shortcut. You can restore it in Settings.")
+                    .accessibilityLabel("Retire \(link.title)")
+            }
         }
         if let name = alert.stoppedContainerName {
             Button("Dismiss this stop") { model.dismissStoppedContainer(name) }
