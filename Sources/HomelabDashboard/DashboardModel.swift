@@ -109,6 +109,10 @@ final class HostMonitor {
     @ObservationIgnored private var containerWatch = ContainerWatch()
     @ObservationIgnored private var probeTracker = ProbeTracker()
     private var containerAlertMutes: ContainerAlertMutes
+    private(set) var retiredServiceIDs: Set<String>
+    private static func retiredServicesKey(_ id: UUID) -> String { "retiredServices." + id.uuidString }
+    var dashboardLinks: [DashboardLink] { profile.dashboardLinks.filter { !retiredServiceIDs.contains($0.id) } }
+    var retiredServices: [DashboardLink] { profile.dashboardLinks.filter { retiredServiceIDs.contains($0.id) } }
 
     /// Raspberry Pi firmware starts throttling at 80°C, so warn a little earlier.
     static let cpuTemperatureLimit = 75.0
@@ -184,7 +188,7 @@ final class HostMonitor {
                         "\(stopped.name) stopped unexpectedly, last seen \(formatter.localizedString(for: stopped.lastSeen, relativeTo: now)).")
                 }
             }
-            for link in profile.dashboardLinks where probeTracker.isDown(link.id) {
+            for link in dashboardLinks where probeTracker.isDown(link.id) {
                 let detail = probeTracker.result(for: link.id)?.detail
                 add("service-" + link.id, .service, "\(link.title) is not responding" + (detail.map { ": \($0)." } ?? "."))
             }
@@ -243,6 +247,7 @@ final class HostMonitor {
         self.session = session
         self.targetRequests = targetRequests
         self.runner = runner
+        retiredServiceIDs = Set(defaults.stringArray(forKey: Self.retiredServicesKey(profile.id)) ?? [])
         containerAlertMutes = ContainerAlertMutes(defaults: defaults, hostID: profile.id)
         endpoint = profile.endpoint
         nodeInstance = profile.nodeInstance
@@ -276,6 +281,22 @@ final class HostMonitor {
         alertTracker.dismiss(id)
         record("Dismissed stopped alert for \(name).")
         evaluateAlerts()
+    }
+    func retireService(_ id: String) {
+        guard let link = dashboardLinks.first(where: { $0.id == id }) else { return }
+        retiredServiceIDs.insert(id)
+        defaults.set(Array(retiredServiceIDs), forKey: Self.retiredServicesKey(profile.id))
+        lastLiveAlerts.removeAll { $0.id == "service-" + id }
+        alertTracker.dismiss("service-" + id)
+        probeTracker.forget(id)
+        probeResults.removeValue(forKey: id)
+        record("Retired service check for \(link.title).")
+        evaluateAlerts()
+    }
+    func restoreService(_ id: String) {
+        guard retiredServiceIDs.remove(id) != nil else { return }
+        defaults.set(Array(retiredServiceIDs), forKey: Self.retiredServicesKey(profile.id))
+        if pollTask != nil { startPolling() }
     }
     func muteContainerAlert(_ name: String, duration: ContainerAlertMutes.Duration) {
         let isStopped = stoppedContainers.contains { $0.name == name }
@@ -333,6 +354,7 @@ final class HostMonitor {
     /// Deletes what this host keeps in preferences. Only for a host that is being removed, not one being edited.
     func forgetStoredState() {
         defaults.removeObject(forKey: Self.lastSeenKey(profile.id))
+        defaults.removeObject(forKey: Self.retiredServicesKey(profile.id))
         containerAlertMutes.removeAll()
     }
 
@@ -346,7 +368,7 @@ final class HostMonitor {
 
     /// Checks every linked service over HTTP. Results are shown even before the first snapshot; alerts need a fresh one.
     func refreshProbes() async {
-        let targets = profile.dashboardLinks.compactMap { link in link.url.map { (link.id, $0) } }
+        let targets = dashboardLinks.compactMap { link in link.url.map { (link.id, $0) } }
         guard !targets.isEmpty else { return }
         let prober = ServiceProber(session: session)
         let results = await withTaskGroup(of: (String, ProbeResult).self) { group in
@@ -356,8 +378,9 @@ final class HostMonitor {
             return collected
         }
         guard !Task.isCancelled else { return }
-        for (id, result) in results { probeTracker.record(result, for: id) }
-        probeResults = results
+        let current = results.filter { !retiredServiceIDs.contains($0.key) }
+        for (id, result) in current { probeTracker.record(result, for: id) }
+        probeResults = current
         if !isRefreshing { evaluateAlerts() }
     }
 

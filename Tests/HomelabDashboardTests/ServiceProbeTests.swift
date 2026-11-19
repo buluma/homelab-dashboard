@@ -232,6 +232,23 @@ struct ServiceProbeTests {
         #expect(!monitor.activity.contains { $0.text.contains("Resolved") })
     }
 
+    @MainActor @Test func retiredServiceStaysUnprobedAndCanBeRestored() async throws {
+        let (model, monitor, defaults) = try await modelWithFailingServices()
+        let link = try #require(monitor.profile.dashboardLinks.first { $0.title == "Portainer" })
+        monitor.retireService(link.id)
+        #expect(serviceAlerts(monitor).count == 1)
+        #expect(!monitor.activity.contains { $0.text.hasPrefix("Resolved: Portainer") })
+        let reloaded = AppModel(defaults: defaults, startImmediately: false, session: stubbedSession(), seedBuiltIns: false, runner: NoSSH()).selected
+        #expect(reloaded.retiredServices.contains(link))
+        ProbeStub.probed.withLock { $0 = [] }
+        await reloaded.refreshProbes()
+        #expect(!ProbeStub.probed.withLock { $0 }.contains { $0.url?.port == 9000 })
+        reloaded.restoreService(link.id)
+        await reloaded.refreshProbes()
+        #expect(ProbeStub.probed.withLock { $0 }.contains { $0.url?.port == 9000 })
+        _ = model
+    }
+
     @MainActor @Test func pointingAHostAtAnotherMetricSourceStartsItFresh() async throws {
         let (model, monitor, _) = try await modelWithFailingServices()
         var edited = monitor.profile
