@@ -50,7 +50,7 @@ struct TemperatureQueryTests {
 struct LiveTemperatureTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1"))
     func everyBuiltInHostReportsACpuTemperatureAndHeimdalItsDrives() async throws {
-        for profile in [HostProfile.heimdal, .controller, .piHole] {
+        for profile in [HostProfile.heimdal, .controller, .piHole, .huginn] {
             let client = PrometheusClient(baseURL: try PrometheusClient.endpoint(profile.endpoint))
             let metrics = try HostMetrics.decode(await client.query(MetricsQueries.host(instance: profile.nodeInstance, job: profile.nodeJob)))
             let drives = MetricsQueries.decodeDriveTemperatures(

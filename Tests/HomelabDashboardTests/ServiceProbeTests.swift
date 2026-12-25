@@ -133,7 +133,7 @@ struct ServiceProbeTests {
     /// Read-only: one GET per linked address on every built-in host, over the real network and ATS rules.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1"))
     func liveProbesOfEveryBuiltInHostsLinks() async {
-        for profile in [HostProfile.heimdal, .controller, .piHole] {
+        for profile in [HostProfile.heimdal, .controller, .piHole, .huginn] {
             let prober = ServiceProber()
             var up = 0
             for link in profile.dashboardLinks {

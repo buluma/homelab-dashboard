@@ -19,7 +19,7 @@ For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` i
 
 ```sh
 swift test
-# Includes read-only smoke tests against all three built-in hosts:
+# Includes read-only smoke tests against all four built-in hosts:
 HOMELAB_LIVE_TEST=1 swift test
 ```
 
