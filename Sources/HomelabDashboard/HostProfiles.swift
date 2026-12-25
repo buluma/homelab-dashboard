@@ -46,6 +46,13 @@ struct HostProfile: Codable, Identifiable, Equatable, Sendable {
              customLinks: [DashboardLink(title: "Pi-hole Admin", address: "http://100.75.249.92/admin/")],
              piHoleJob: "pihole", piHoleInstance: "pihole-exporter:9617", sshTarget: "pi@100.75.249.92")
     }
+    static var huginn: Self {
+        Self(name: "Huginn", endpoint: "http://100.105.155.121:9090", nodeJob: "raspberrypi", nodeInstance: "node-exporter:9100",
+             containerInstance: "cadvisor:8080", showAllTargets: true, customLinks: [
+                DashboardLink(title: "Grafana", address: "http://100.105.155.121:3000/"),
+                DashboardLink(title: "hp", address: "https://hp.opsio.space/")
+             ], sshTarget: "shadowwalker@100.105.155.121")
+    }
     var dashboardLinks: [DashboardLink] {
         if let customLinks, !customLinks.isEmpty { return customLinks }
         guard showServiceLinks else { return [] }
@@ -214,13 +221,15 @@ final class AppModel {
             original.nodeInstance = defaults.string(forKey: "nodeInstance") ?? original.nodeInstance
             profiles = [(try? original.validated()) ?? .heimdal]
         }
-        if seedBuiltIns && defaults.integer(forKey: "builtInHostsVersion") < 1 {
-            for preset in [HostProfile.controller, .piHole] {
+        let seededHosts = defaults.integer(forKey: "builtInHostsVersion")
+        if seedBuiltIns && seededHosts < 2 {
+            // Only the hosts this install has not been offered yet: a built-in the user removed stays removed.
+            for preset in seededHosts < 1 ? [HostProfile.controller, .piHole, .huginn] : [.huginn] {
                 if !profiles.contains(where: { ($0.endpoint == preset.endpoint && $0.nodeInstance == preset.nodeInstance && $0.nodeJob == preset.nodeJob) || $0.name.caseInsensitiveCompare(preset.name) == .orderedSame }) {
                     profiles.append(preset)
                 }
             }
-            defaults.set(1, forKey: "builtInHostsVersion")
+            defaults.set(2, forKey: "builtInHostsVersion")
         }
         if seedBuiltIns && defaults.integer(forKey: "piHoleProfilesVersion") < 2 {
             for preset in [HostProfile.controller, .piHole] {

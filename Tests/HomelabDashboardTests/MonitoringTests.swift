@@ -347,17 +347,47 @@ struct MonitoringTests {
         defaults.set(try JSONSerialization.data(withJSONObject: json), forKey: "hostProfiles")
         defaults.set(original.id.uuidString, forKey: "selectedHostID")
         let model = AppModel(defaults: defaults, startImmediately: false)
-        #expect(model.monitors.count == 3)
+        #expect(model.monitors.count == 4)
         #expect(model.selectedID == original.id)
         let controller = try #require(model.monitors.first { $0.profile.name == "Controller" })
         #expect(controller.profile.nodeJob == "ctrl-node-exporter")
         #expect(controller.profile.dashboardLinks.contains { $0.address.contains(":8082/admin/") })
         let pihole = try #require(model.monitors.first { $0.profile.name == "Pi-hole" })
         #expect(pihole.profile.containerInstance == "10.0.0.198:8080")
+        let huginn = try #require(model.monitors.first { $0.profile.name == "Huginn" })
+        #expect(huginn.profile.nodeJob == "raspberrypi")
         try model.remove(controller.profile.id)
         let reloaded = AppModel(defaults: defaults, startImmediately: false)
-        #expect(reloaded.monitors.count == 2) // Removed built-ins must not reappear.
+        #expect(reloaded.monitors.count == 3) // Removed built-ins must not reappear.
         #expect(reloaded.selectedID == original.id)
+    }
+
+    @MainActor @Test func huginnJoinsExistingHostsOnceWithoutRestoringRemovedOnes() throws {
+        let suite = "HuginnSeed-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An app from before Huginn, where the user had removed Controller.
+        let kept = [HostProfile.heimdal, .piHole]
+        defaults.set(try JSONEncoder().encode(kept), forKey: "hostProfiles")
+        defaults.set(1, forKey: "builtInHostsVersion")
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        #expect(model.monitors.map(\.profile.name) == ["Heimdal", "Pi-hole", "Huginn"])
+        #expect(model.monitors.prefix(2).map(\.profile.id) == kept.map(\.id))
+        try model.remove(try #require(model.monitors.last).profile.id)
+        let reloaded = AppModel(defaults: defaults, startImmediately: false)
+        #expect(reloaded.monitors.map(\.profile.name) == ["Heimdal", "Pi-hole"])
+    }
+
+    @MainActor @Test func huginnIsNotDuplicatedWhenAlreadyAddedByHand() throws {
+        let suite = "HuginnByHand-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var manual = HostProfile.huginn
+        manual.name = "Monitoring Pi"
+        defaults.set(try JSONEncoder().encode([HostProfile.heimdal, manual]), forKey: "hostProfiles")
+        defaults.set(1, forKey: "builtInHostsVersion")
+        let model = AppModel(defaults: defaults, startImmediately: false)
+        #expect(model.monitors.map(\.profile.name) == ["Heimdal", "Monitoring Pi"])
     }
 
     @MainActor @Test func navigationRestoresPageAndHostAndClearsForwardBranch() throws {
@@ -521,7 +551,7 @@ struct MonitoringTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1" || ProcessInfo.processInfo.environment["HEIMDAL_LIVE_TEST"] == "1"))
     func livePrometheusSmoke() async throws {
-        for profile in [HostProfile.heimdal, .controller, .piHole] {
+        for profile in [HostProfile.heimdal, .controller, .piHole, .huginn] {
             let client = PrometheusClient(baseURL: try PrometheusClient.endpoint(profile.endpoint))
             let metrics = try HostMetrics.decode(await client.query(MetricsQueries.host(instance: profile.nodeInstance, job: profile.nodeJob)))
             #expect(metrics.cpu != nil)

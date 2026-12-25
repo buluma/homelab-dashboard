@@ -160,6 +160,7 @@ struct DockerSSHTests {
         #expect(HostProfile.heimdal.sshTarget == "heimdal")
         #expect(HostProfile.controller.sshTarget == "pi@100.117.132.92")
         #expect(HostProfile.piHole.sshTarget == "pi@100.75.249.92")
+        #expect(HostProfile.huginn.sshTarget == "shadowwalker@100.105.155.121")
     }
 
     @MainActor @Test func existingBuiltInProfilesGainSSHTargetsOnceAndKeepCustomOnes() throws {
@@ -328,7 +329,7 @@ struct DockerSSHTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1"))
     func liveLogsFromEveryHost() async throws {
-        for (profile, container) in [(HostProfile.heimdal, "node-exporter"), (.controller, "node-exporter"), (.piHole, "node-exporter")] {
+        for (profile, container) in [(HostProfile.heimdal, "node-exporter"), (.controller, "node-exporter"), (.piHole, "node-exporter"), (.huginn, "node-exporter")] {
             let docker = DockerSSH(target: try #require(profile.sshTarget), runner: ProcessSSHRunner())
             var count = 0
             for try await _ in docker.logs(container, tail: 5, follow: false) { count += 1 }
@@ -338,7 +339,7 @@ struct DockerSSHTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HOMELAB_LIVE_TEST"] == "1"))
     func liveInventoryListsEveryContainerOnEveryHost() async throws {
-        for profile in [HostProfile.heimdal, .controller, .piHole] {
+        for profile in [HostProfile.heimdal, .controller, .piHole, .huginn] {
             let docker = DockerSSH(target: try #require(profile.sshTarget), runner: ProcessSSHRunner())
             let containers = try await docker.list()
             #expect(!containers.isEmpty, "\(profile.name) returned no containers")
@@ -351,7 +352,7 @@ struct DockerSSHTests {
     func liveRestartOfNamedContainer() async throws {
         let spec = try #require(ProcessInfo.processInfo.environment["HOMELAB_LIVE_RESTART"]).split(separator: ":", maxSplits: 1).map(String.init)
         let (hostName, container) = try (#require(spec.first), #require(spec.last))
-        let profile = try #require([HostProfile.heimdal, .controller, .piHole].first { $0.name == hostName })
+        let profile = try #require([HostProfile.heimdal, .controller, .piHole, .huginn].first { $0.name == hostName })
         let docker = DockerSSH(target: try #require(profile.sshTarget), runner: ProcessSSHRunner())
         let before = try #require(try await docker.list().first { $0.name == container })
         print("before: \(before.state) · \(before.status)")
