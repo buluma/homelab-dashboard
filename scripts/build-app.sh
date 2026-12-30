@@ -48,6 +48,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
-# Ad-hoc signing allows execution on Apple silicon; there is no Developer ID or notarization.
-codesign --force --sign - "$app"
-echo "Built: $app"
+# Ad-hoc signing allows execution on Apple silicon; there is no Developer ID or notarization. An ad-hoc signature
+# differs for every build, so macOS forgets granted permissions on each update. A named identity keeps them, and uses
+# the hardened runtime so another process cannot inject code and borrow them.
+identity="${SIGN_IDENTITY:--}"
+sign_flags=(--force)
+if [[ "$identity" != "-" ]]; then sign_flags+=(--options runtime); fi
+codesign "${sign_flags[@]}" --sign "$identity" "$app"
+echo "Built: $app (signed by $identity)"
