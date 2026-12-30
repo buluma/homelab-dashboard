@@ -35,3 +35,7 @@ The live run also reads a few log lines from `node-exporter` on each host over S
 - [Tests](docs/testing.md)
 - [Releases and updates](docs/releases.md)
 - [Pi-hole exporter repair](docs/pihole-exporter.md)
+
+## License
+
+Homelab Dashboard is available under the [MIT License](LICENSE).
