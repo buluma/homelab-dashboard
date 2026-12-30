@@ -13,7 +13,7 @@ Requires macOS 26 or newer and Xcode 26 or newer with its command-line tools sel
 open "dist/Homelab Dashboard.app"
 ```
 
-For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` in Xcode to edit and run the HomelabDashboard executable scheme. The script produces an ad-hoc signed app bundle. Releases are distributed without Developer ID signing or notarization, as requested; the ad-hoc signature permits execution on Apple silicon.
+For an optimized build: `./scripts/build-app.sh release`. Open `Package.swift` in Xcode to edit and run the HomelabDashboard executable scheme. The script produces an ad-hoc signed app bundle, which permits execution on Apple silicon. `./scripts/install-local.sh` builds, signs and installs the app in Applications. Releases are self-signed, without Developer ID signing or notarization, as requested. See [Signing](docs/releases.md#signing).
 
 ## Validate
 
@@ -33,5 +33,5 @@ The live run also reads a few log lines from `node-exporter` on each host over S
 - [Container stopped alert](docs/container-stopped-alert.md)
 - [What health means](docs/health-and-alerts.md): metric definitions and alert behavior
 - [Tests](docs/testing.md)
-- [Unsigned releases and updates](docs/releases.md)
+- [Releases and updates](docs/releases.md)
 - [Pi-hole exporter repair](docs/pihole-exporter.md)
